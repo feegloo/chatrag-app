@@ -1,0 +1,60 @@
+name: Activate ChatRAG idle schedule
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/activate-chatrag-idle-schedule.yml']
+
+permissions:
+  contents: read
+
+concurrency: chatrag-runtime-production
+
+jobs:
+  activate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify the Firebase wake path
+        run: |
+          curl -fsS --max-time 25 --retry 24 --retry-delay 7 --retry-all-errors \
+            -X POST https://chatrag.app/api/lifecycle/wake | jq -e '.ready == true'
+          curl -fsS --max-time 40 https://chatrag.app/api/conversations/7oGhclnz27qE0gwf |
+            jq -e '.status == "ready"'
+      - name: Enable the scheduler and verify a successful invocation
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          name=chatrag-cloudsql-idle
+          region=europe-west1
+          metadata="$(gcloud run services describe chatrag --project "$PROJECT_ID" --region "$region" --format=json)"
+          latest="$(jq -er '.status.latestReadyRevisionName' <<<"$metadata")"
+          serving="$(jq -er '.status.traffic[] | select(.percent==100) | .revisionName' <<<"$metadata")"
+          [[ "$latest" == "$serving" && "$serving" == chatrag-lifecycle-* ]]
+          gcloud run services update-traffic chatrag --project "$PROJECT_ID" --region "$region" --to-latest --quiet
+          before="$(gcloud scheduler jobs describe "$name" --project "$PROJECT_ID" --location "$region" --format='value(lastAttemptTime)')"
+          rollback() {
+            gcloud scheduler jobs pause "$name" --project "$PROJECT_ID" --location "$region" --quiet
+          }
+          trap rollback ERR
+          gcloud scheduler jobs resume "$name" --project "$PROJECT_ID" --location "$region" --quiet
+          gcloud scheduler jobs run "$name" --project "$PROJECT_ID" --location "$region" --quiet
+          for attempt in $(seq 1 15); do
+            result="$(gcloud scheduler jobs describe "$name" --project "$PROJECT_ID" --location "$region" --format=json |
+              jq -c '{state,schedule,lastAttemptTime,code:(.status.code // 0)}')"
+            if jq -e --arg before "$before" '.state=="ENABLED" and .schedule=="* * * * *" and
+              (.lastAttemptTime // "") > $before and .code == 0' <<<"$result" >/dev/null; then
+              echo "$result"
+              trap - ERR
+              exit 0
+            fi
+            sleep 7
+          done
+          rollback
+          echo "The scheduler did not confirm a successful invocation."
+          exit 1
