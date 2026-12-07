@@ -1,0 +1,38 @@
+name: Check ChatRAG lifecycle prerequisites
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/check-chatrag-lifecycle.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Check deployment identity permissions
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          echo "Cloud APIs granted to the deployment identity:"
+          token="$(gcloud auth print-access-token)"
+          curl -fsS -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{"permissions":["cloudscheduler.jobs.create","cloudscheduler.jobs.get","cloudscheduler.jobs.list","cloudscheduler.jobs.update","serviceusage.services.enable","cloudsql.instances.get","cloudsql.instances.update"]}' \
+            "https://cloudresourcemanager.googleapis.com/v1/projects/$PROJECT_ID:testIamPermissions" | jq .
+          gcloud scheduler jobs list --quiet --project "$PROJECT_ID" --location europe-west1 --limit 1 --format='value(name)'
+      - name: Check the active service and worker identities
+        if: always()
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud run services describe chatrag --project "$PROJECT_ID" --region europe-west1 \
+            --format='value(spec.template.spec.serviceAccountName,status.latestReadyRevisionName)'
+          gcloud run jobs describe chatrag-index-on-demand --project "$PROJECT_ID" --region europe-west1 \
+            --format='value(spec.template.spec.template.spec.serviceAccountName)'
