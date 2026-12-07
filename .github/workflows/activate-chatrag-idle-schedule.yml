@@ -41,12 +41,14 @@ jobs:
           rollback() {
             gcloud scheduler jobs pause "$name" --project "$PROJECT_ID" --location "$region" --quiet
           }
+          echo "Previous scheduler attempt: $before"
           trap rollback ERR
           gcloud scheduler jobs resume "$name" --project "$PROJECT_ID" --location "$region" --quiet
           gcloud scheduler jobs run "$name" --project "$PROJECT_ID" --location "$region" --quiet
           for attempt in $(seq 1 15); do
             result="$(gcloud scheduler jobs describe "$name" --project "$PROJECT_ID" --location "$region" --format=json |
               jq -c '{state,schedule,lastAttemptTime,code:(.status.code // 0)}')"
+            echo "$result"
             if jq -e --arg before "$before" '.state=="ENABLED" and .schedule=="* * * * *" and
               (.lastAttemptTime // "") > $before and .code == 0' <<<"$result" >/dev/null; then
               echo "$result"
