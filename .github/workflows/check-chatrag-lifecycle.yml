@@ -64,7 +64,7 @@ jobs:
           gcloud run jobs deploy chatrag-lifecycle-probe --project "$PROJECT_ID" --region europe-west1 \
             --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:a46185ae25f819609b8a63af3cea9456e8785da2" \
             --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 60s \
-            --command node --args "^@^--input-type=module@--eval@$script" --quiet
+            --command node --args "^~^--input-type=module~--eval~$script" --quiet
           if ! gcloud run jobs execute chatrag-lifecycle-probe --project "$PROJECT_ID" --region europe-west1 --wait; then
             execution="$(gcloud run jobs describe chatrag-lifecycle-probe --project "$PROJECT_ID" --region europe-west1 --format='value(status.latestCreatedExecution.name)')"
             gcloud run jobs executions tasks list --execution "$execution" --project "$PROJECT_ID" --region europe-west1 --format=json |
