@@ -1,0 +1,77 @@
+name: Measure ChatRAG image model latency
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/measure-chatrag-image-models.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install openai==2.32.0
+      - name: Time the production image settings and verify Sol access
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          python -u - <<'PY'
+          from statistics import median
+          from time import monotonic
+
+          from openai import OpenAI
+
+          client = OpenAI(timeout=90, max_retries=0)
+          text = client.chat.completions.create(
+              model="gpt-6.2-sol",
+              messages=[{"role": "user", "content": "Reply with only the word ready."}],
+              reasoning_effort="low",
+              max_completion_tokens=512,
+          )
+          assert "ready" in (text.choices[0].message.content or "").lower()
+          print("GPT-6.2 Sol call passed.")
+
+          models = ("gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2")
+          prompts = (
+              "A flat geometric illustration of a fox in a library, orange and dark blue.",
+              "A watercolor of a bicycle beside a cafe, square composition, warm afternoon.",
+          )
+          timings = {model: [] for model in models}
+
+          for attempt, prompt in enumerate(prompts):
+              for model in (models if attempt == 0 else tuple(reversed(models))):
+                  started = monotonic()
+                  first = None
+                  try:
+                      events = client.images.generate(
+                          model=model, prompt=prompt, n=1, size="880x880", quality="low",
+                          output_format="jpeg", output_compression=85, stream=True, partial_images=3,
+                      )
+                      for event in events:
+                          if event.type.endswith("partial_image") and first is None:
+                              first = monotonic() - started
+                          if event.type.endswith("completed"):
+                              final = monotonic() - started
+                              assert event.b64_json
+                              break
+                      else:
+                          raise RuntimeError("no finished frame")
+                      assert first is not None
+                  except Exception as exc:
+                      print(f"{model} attempt {attempt + 1} failed: {exc}")
+                      continue
+                  timings[model].append((first, final))
+                  print(f"{model} attempt {attempt + 1}: first={first:.2f}s final={final:.2f}s")
+
+          for model, samples in timings.items():
+              if samples:
+                  first, final = map(median, zip(*samples))
+                  print(f"{model}: n={len(samples)}, median first={first:.2f}s final={final:.2f}s")
+          assert all(timings.values()), "At least one model did not return a valid sample"
+          PY
