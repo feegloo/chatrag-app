@@ -1,0 +1,60 @@
+name: Retire ChatRAG legacy load balancer
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/retire-chatrag-legacy-lb.yml']
+
+permissions:
+  contents: read
+
+concurrency: chatrag-runtime-production
+
+jobs:
+  retire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify Firebase and match the legacy resources
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          apex="$(dig +short A chatrag.app)"
+          www="$(dig +short CNAME www.chatrag.app)"
+          [[ "$apex" == 199.36.158.100 && "$www" == chatbotqa-app.web.app. ]]
+          [[ -z "$(dig +short AAAA chatrag.app)" ]]
+          curl -fsS --max-time 40 https://chatrag.app/api/health | jq -e '.ok == true'
+          old_ip="$(gcloud compute addresses describe chatrag-lb-ip --project "$PROJECT_ID" --global --format='value(address)')"
+          [[ -n "$old_ip" && "$old_ip" != "$apex" ]]
+          gcloud compute forwarding-rules describe chatrag-https-fr --project "$PROJECT_ID" --global --format=json |
+            jq -e --arg old_ip "$old_ip" '.IPAddress == $old_ip and (.target | endswith("/targetHttpsProxies/chatrag-https-proxy"))' >/dev/null
+          gcloud compute target-https-proxies describe chatrag-https-proxy --project "$PROJECT_ID" --global --format=json |
+            jq -e '.urlMap | endswith("/urlMaps/chatrag-url-map")' >/dev/null
+          gcloud compute url-maps describe chatrag-url-map --project "$PROJECT_ID" --global --format=json |
+            jq -e '[.hostRules[]?.hosts[]?] | sort == ["chatrag.app","www.chatrag.app"]' >/dev/null
+          echo "Verified legacy forwarding rule on $old_ip and Firebase on $apex."
+      - name: Remove legacy load balancing resources
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud compute forwarding-rules delete chatrag-https-fr --project "$PROJECT_ID" --global --quiet
+          gcloud compute target-https-proxies delete chatrag-https-proxy --project "$PROJECT_ID" --global --quiet
+          gcloud compute url-maps delete chatrag-url-map --project "$PROJECT_ID" --global --quiet
+          gcloud compute backend-services delete chatrag-api-backend --project "$PROJECT_ID" --global --quiet
+          gcloud compute backend-buckets delete chatrag-static-backend --project "$PROJECT_ID" --quiet
+          gcloud compute network-endpoint-groups delete chatrag-api-neg --project "$PROJECT_ID" --region europe-west1 --quiet
+      - name: Verify the old frontend is gone and the app still works
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud compute forwarding-rules list --project "$PROJECT_ID" --filter='name=chatrag-https-fr' --format=json | jq -e 'length == 0'
+          gcloud compute url-maps list --project "$PROJECT_ID" --filter='name=chatrag-url-map' --format=json | jq -e 'length == 0'
+          gcloud compute addresses describe chatrag-lb-ip --project "$PROJECT_ID" --global --format='value(address,status)'
+          curl -fsSL --max-time 30 -o /dev/null https://www.chatrag.app/
+          curl -fsS --max-time 40 https://chatrag.app/api/health | jq -e '.ok == true'
+          curl -fsS --max-time 30 https://chatrag.app/api/conversations/7oGhclnz27qE0gwf | jq -e '.status == "ready"'
