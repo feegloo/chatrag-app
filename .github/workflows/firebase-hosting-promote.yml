@@ -1,4 +1,4 @@
-name: Monitor ChatRAG Hosting certificates
+name: Verify ChatRAG production cutover
 
 on:
   push:
@@ -8,35 +8,21 @@ permissions:
   contents: read
 
 jobs:
-  inspect:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-      - uses: google-github-actions/setup-gcloud@v2
-      - name: Wait for Firebase TLS on both domains
-        env:
-          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      - name: Compare authoritative DNS and public content
         run: |
-          token="$(gcloud auth print-access-token)"
-          for attempt in $(seq 1 40); do
-            ready=0
-            for domain in chatrag.app www.chatrag.app; do
-              endpoint="https://firebasehosting.googleapis.com/v1beta1/projects/$PROJECT_ID/sites/$PROJECT_ID/customDomains/$domain"
-              curl -fsS --max-time 10 -H "Authorization: Bearer $token" "$endpoint" | \
-                jq -c '{name,hostState,ownershipState,cert:.cert.state}'
-              if curl -fsS --max-time 10 --resolve "$domain:443:199.36.158.100" -o /dev/null "https://$domain/"; then
-                ready=$((ready + 1))
-              fi
-            done
-            if [[ "$ready" == 2 ]]; then
-              echo "Both Firebase endpoints serve valid TLS."
-              exit 0
-            fi
-            sleep 60
+          set -o pipefail
+          expected_asset="$(curl -fsS --max-time 10 https://chatbotqa-app.web.app/ | grep -oE '/assets/index-[a-zA-Z0-9_-]+\.js' | head -1)"
+          echo "Firebase entry bundle: $expected_asset"
+          for ns in ns51.domaincontrol.com ns52.domaincontrol.com 8.8.8.8 1.1.1.1; do
+            echo "DNS via $ns"
+            dig @"$ns" chatrag.app A +short +time=3 +tries=1
+            dig @"$ns" www.chatrag.app CNAME +short +time=3 +tries=1
           done
-          echo "At least one Firebase certificate remains unavailable."
-          exit 1
+          for path in / /c/7oGhclnz27qE0gwf; do
+            curl -fsS --max-time 10 "https://chatrag.app$path" | grep -oF "$expected_asset"
+          done
+          curl -fsSL --max-time 10 https://www.chatrag.app/ | grep -oF "$expected_asset"
+          curl -fsS --max-time 15 https://chatrag-533524623308.europe-west1.run.app/health
