@@ -21,16 +21,10 @@
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { UDocClient } from '@docmentis/udoc-viewer'
 import type { ThemeMode } from '@docmentis/udoc-viewer'
+import { findCitationHighlight } from '../utils/citationHighlight'
 
 const THEME_STORAGE_KEY = 'udoc-viewer-theme'
 const ZOOM_SNAP_MARGIN = 0.05
-// Maximum length of text used for in-viewer search / text selection.
-// Shorter phrases are more reliable for fuzzy matching; we take the first
-// sentence (up to a period/question-mark) that is at least 20 chars long,
-// capped at 120 chars. If no sentence boundary is found, we use the first
-// 120 chars of the text.
-const SEARCH_TEXT_MAX = 120
-
 const props = withDefaults(
   defineProps<{
     url: string
@@ -73,35 +67,20 @@ function setupThemeObserver() {
   })
 }
 
-/**
- * Extract a short, distinctive search phrase from citation text.
- * Takes the first sentence (up to `.` or `?` or `!`) that is at least
- * 20 chars long, capped at SEARCH_TEXT_MAX. Falls back to the first
- * SEARCH_TEXT_MAX characters of the text.
- */
-function extractSearchPhrase(text: string): string {
-  const cleaned = text.trim()
-  // Try to find a sentence boundary between 20 and SEARCH_TEXT_MAX chars
-  const match = cleaned.slice(0, SEARCH_TEXT_MAX + 60).match(/^(.{20,}?[.!?])(?:\s|$)/)
-  if (match && match[1].length <= SEARCH_TEXT_MAX) {
-    return match[1].trim()
-  }
-  return cleaned.slice(0, SEARCH_TEXT_MAX).trim()
-}
-
 async function navigateAfterLoad() {
   if (!viewer) return
   const page = props.page ?? 1
   let navigatedToMatch = false
 
   if (props.highlightText) {
-    const phrase = extractSearchPhrase(props.highlightText)
+    const pageText = await viewer.getPageText(page - 1)
+    const phrase = findCitationHighlight(props.highlightText, pageText)
     // Restrict to the cited page (0-based) — faster than scanning the whole doc
     // and avoids highlighting the same phrase on unrelated pages.
-    const matches = await viewer.search(phrase, {
+    const matches = phrase ? await viewer.search(phrase, {
       fuzzy: true,
       pageRange: [page - 1, page - 1],
-    })
+    }) : []
     if (matches.length > 0) {
       // Scroll the matched text to the center of the viewport so it's immediately visible.
       viewer.setSearchActiveIndex(0, { scrollAlignment: 'center' })
@@ -175,12 +154,19 @@ watch(
   },
 )
 
-// Navigate to a different page without reloading the document
+// Recalculate the selection when a different citation uses the same document.
 watch(
-  () => props.page,
-  (newPage) => {
-    if (viewer && newPage && newPage > 1) {
-      viewer.goToPage(newPage)
+  () => [props.page, props.highlightText],
+  async () => {
+    if (!viewer) return
+    loading.value = true
+    try {
+      await navigateAfterLoad()
+    } catch (error) {
+      console.error('Citation navigation failed:', error)
+      viewer.goToPage(props.page ?? 1)
+    } finally {
+      loading.value = false
     }
   },
 )
