@@ -30,6 +30,15 @@ jobs:
           gcloud scheduler jobs list --quiet --project "$PROJECT_ID" --location "$region" --limit 1 --format='value(name)'
           gcloud run services update chatrag --project "$PROJECT_ID" --region "$region" \
             --update-env-vars "LIFECYCLE_BUCKET=$bucket" --quiet
+          latest="$(gcloud run services describe chatrag --project "$PROJECT_ID" --region "$region" --format='value(status.latestReadyRevisionName)')"
+          [[ "$latest" == chatrag-* ]]
+          gcloud run services update-traffic chatrag --project "$PROJECT_ID" --region "$region" \
+            --update-tags "lifecycle-check=$latest" --quiet
+          candidate="$(gcloud run services describe chatrag --project "$PROJECT_ID" --region "$region" --format=json |
+            jq -er '.status.traffic[] | select(.tag=="lifecycle-check") | .url')"
+          curl -fsS --max-time 60 "$candidate/api/lifecycle/ready" | jq -e '.ready == true'
+          curl -fsS --max-time 30 "$candidate/api/conversations/7oGhclnz27qE0gwf" | jq -e '.status == "ready"'
+          gcloud run services update-traffic chatrag --project "$PROJECT_ID" --region "$region" --to-latest --quiet
           backend="$(gcloud run services describe chatrag --project "$PROJECT_ID" --region "$region" --format='value(status.url)')"
           [[ "$backend" == https://*.run.app ]]
           curl -fsS --max-time 60 "$backend/api/lifecycle/ready" | jq -e '.ready == true'
