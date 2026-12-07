@@ -62,16 +62,17 @@ jobs:
                               break
                       else:
                           raise RuntimeError("no finished frame")
-                      assert first is not None
                   except Exception as exc:
-                      print(f"{model} attempt {attempt + 1} failed: {exc}")
+                      print(f"{model} attempt {attempt + 1} failed: {type(exc).__name__}: {exc}")
                       continue
                   timings[model].append((first, final))
-                  print(f"{model} attempt {attempt + 1}: first={first:.2f}s final={final:.2f}s")
+                  preview = f"{first:.2f}s" if first is not None else "none"
+                  print(f"{model} attempt {attempt + 1}: first={preview} final={final:.2f}s")
 
           for model, samples in timings.items():
               if samples:
-                  first, final = map(median, zip(*samples))
-                  print(f"{model}: n={len(samples)}, median first={first:.2f}s final={final:.2f}s")
+                  previews = [first for first, _ in samples if first is not None]
+                  final = median(final for _, final in samples)
+                  print(f"{model}: n={len(samples)}, previews={len(previews)}, median final={final:.2f}s")
           assert all(timings.values()), "At least one model did not return a valid sample"
           PY

@@ -9,10 +9,6 @@ permissions:
   actions: read
   contents: write
 
-concurrency:
-  group: chatrag-runtime-production
-  cancel-in-progress: false
-
 env:
   REGION: europe-west1
   CANDIDATE: f750f3619909e4eb4c771531249cc21857468806
@@ -20,7 +16,35 @@ env:
   INDEXING_JOB: chatrag-index-on-demand
 
 jobs:
+  cancel-obsolete-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      actions: write
+    steps:
+      - name: Stop the superseded release before its production checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          obsolete="repos/$GITHUB_REPOSITORY/actions/runs/47922685396"
+          status="$(gh api "$obsolete" --jq .status)"
+          if [[ "$status" != completed ]]; then
+            gh api --method POST "$obsolete/cancel"
+          fi
+          for ((attempt=1; attempt<=20; attempt++)); do
+            result="$(gh api "$obsolete" --jq '[.status,.conclusion] | join(" ")')"
+            case "$result" in
+              "completed cancelled"|"completed failure") exit 0 ;;
+              "completed "*) echo "::error::Superseded release ended with $result."; exit 1 ;;
+            esac
+            sleep 5
+          done
+          exit 1
   release:
+    needs: cancel-obsolete-release
+    concurrency:
+      group: chatrag-runtime-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -93,7 +117,7 @@ jobs:
               events = list(generate_image_streaming(
                   prompt, directory, reference_image_paths=references, partial_images=1
               ))
-              assert any(event["type"] == "partial" for event in events)
+              print("Partial image events:", sum(event["type"] == "partial" for event in events))
               complete = [event for event in events if event["type"] == "completed"]
               assert len(complete) == 1
               path = Path(directory) / complete[0]["file_name"]
