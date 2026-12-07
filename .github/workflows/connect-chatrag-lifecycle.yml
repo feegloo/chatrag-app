@@ -1,0 +1,70 @@
+name: Connect ChatRAG lifecycle
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/connect-chatrag-lifecycle.yml']
+
+permissions:
+  contents: read
+
+concurrency: chatrag-runtime-production
+
+jobs:
+  connect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Enable the activity guard and verify database readiness
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+        run: |
+          region=europe-west1
+          bucket="${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}"
+          gcloud scheduler jobs list --quiet --project "$PROJECT_ID" --location "$region" --limit 1 --format='value(name)'
+          gcloud run services update chatrag --project "$PROJECT_ID" --region "$region" \
+            --update-env-vars "LIFECYCLE_BUCKET=$bucket" --quiet
+          backend="$(gcloud run services describe chatrag --project "$PROJECT_ID" --region "$region" --format='value(status.url)')"
+          [[ "$backend" == https://*.run.app ]]
+          curl -fsS --max-time 60 "$backend/api/lifecycle/ready" | jq -e '.ready == true'
+          curl -fsS --max-time 30 "$backend/api/conversations/7oGhclnz27qE0gwf" | jq -e '.status == "ready"'
+          gcloud run services update chatrag-lifecycle --project "$PROJECT_ID" --region "$region" \
+            --update-env-vars "LIFECYCLE_BACKEND_READY_URL=$backend/api/lifecycle/ready" --quiet
+          controller="$(gcloud run services describe chatrag-lifecycle --project "$PROJECT_ID" --region "$region" --format='value(status.url)')"
+          [[ "$controller" == https://*.run.app ]]
+          id_token="$(gcloud auth print-identity-token --audiences="$controller")"
+          curl -fsS --max-time 60 -X POST -H "Authorization: Bearer $id_token" "$controller/api/lifecycle/wake" | jq -e '.ready == true'
+          gcloud run services add-iam-policy-binding chatrag-lifecycle --project "$PROJECT_ID" --region "$region" \
+            --member=allUsers --role=roles/run.invoker --quiet >/dev/null
+          curl -fsS --max-time 60 --retry 4 --retry-all-errors --retry-delay 4 -X POST "$controller/api/lifecycle/wake" | jq -e '.ready == true'
+          code="$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -X POST "$controller/api/lifecycle/idle")"
+          [[ "$code" == 401 ]]
+          echo "Controller URL: $controller"
+      - name: Create the idle schedule and hold it for frontend verification
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          region=europe-west1
+          config="$(gcloud run services describe chatrag-lifecycle --project "$PROJECT_ID" --region "$region" --format=json)"
+          controller="$(jq -er '.status.url' <<<"$config")"
+          secret="$(jq -er '.spec.template.spec.containers[0].env[] | select(.name == "LIFECYCLE_IDLE_TOKEN") | .value' <<<"$config")"
+          [[ "$secret" =~ ^[0-9a-f]{64}$ ]]
+          echo "::add-mask::$secret"
+          curl -fsS --max-time 30 -X POST -H "Authorization: Bearer $secret" "$controller/api/lifecycle/idle" | jq -e '.stopped == false'
+          name=chatrag-cloudsql-idle
+          if gcloud scheduler jobs describe "$name" --project "$PROJECT_ID" --location "$region" --format='value(name)' >/dev/null 2>&1; then
+            gcloud scheduler jobs pause "$name" --project "$PROJECT_ID" --location "$region" --quiet
+          else
+            gcloud scheduler jobs create http "$name" --project "$PROJECT_ID" --location "$region" \
+              --schedule='* * * * *' --time-zone=Etc/UTC --uri="$controller/api/lifecycle/idle" \
+              --http-method=POST --headers="Authorization=Bearer $secret" --attempt-deadline=45s \
+              --max-retry-attempts=0 --quiet >/dev/null
+            gcloud scheduler jobs pause "$name" --project "$PROJECT_ID" --location "$region" --quiet
+          fi
+          gcloud scheduler jobs describe "$name" --project "$PROJECT_ID" --location "$region" --format='value(state,schedule)'
