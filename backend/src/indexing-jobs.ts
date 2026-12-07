@@ -21,6 +21,7 @@
  */
 
 import { PubSub, type Topic } from '@google-cloud/pubsub'
+import { Storage } from '@google-cloud/storage'
 import { config } from './config.js'
 import { query } from './db.js'
 
@@ -83,6 +84,32 @@ export async function publishIndexingJob(
     metadata: input.metadata ?? {},
   }
   const data = Buffer.from(JSON.stringify(payload), 'utf8')
+  const runJob = process.env.INDEXING_RUN_JOB
+  if (runJob) {
+    const storage = new Storage()
+    const objectName = `indexing-manifests/${payload.jobId}.json`
+    await storage.bucket(config.gcsBucket).file(objectName).save(data, {
+      resumable: false,
+      contentType: 'application/json',
+      preconditionOpts: { ifGenerationMatch: 0 },
+    })
+    const token = await storage.authClient.getAccessToken()
+    if (!token) throw new Error('No credentials for Cloud Run indexing')
+    const response = await fetch(`https://run.googleapis.com/v2/${runJob}:run`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        overrides: {
+          containerOverrides: [{
+            env: [{ name: 'INDEX_JOB_MANIFEST', value: objectName }],
+          }],
+        },
+      }),
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!response.ok) throw new Error(`Could not start indexing job (${response.status})`)
+    return payload.jobId
+  }
   return getTopic().publishMessage({ data })
 }
 

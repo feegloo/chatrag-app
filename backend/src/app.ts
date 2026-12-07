@@ -18,6 +18,7 @@ import { imageGenRouter } from './routes/image-gen.js'
 import { config } from './config.js'
 import logger from './logger.js'
 import { requestIdMiddleware } from './middleware/requestId.js'
+import { lifecycleMiddleware } from './lifecycle.js'
 
 export function createApp() {
   const app = new Koa()
@@ -29,6 +30,7 @@ export function createApp() {
   app.use(cors({ exposeHeaders: ['X-Request-Id'] }))
   app.use(bodyParser())
   app.use(requestIdMiddleware)
+  app.use(lifecycleMiddleware)
 
   Sentry.setupKoaErrorHandler(app)
 
