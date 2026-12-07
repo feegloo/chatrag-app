@@ -1,0 +1,81 @@
+name: Verify ChatRAG natural sleep and wake
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/verify-chatrag-natural-sleep.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Wait for inactivity and confirm Cloud SQL stopped
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+        run: |
+          bucket="${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}"
+          region=europe-west1
+          deadline=$((SECONDS + 45 * 60))
+          sleep_seen=false
+          while (( SECONDS < deadline )); do
+            activity="$(gcloud storage cat "gs://$bucket/lifecycle/activity.json")"
+            last_active="$(jq -er '.lastActiveAt / 1000 | floor' <<<"$activity")"
+            now="$(date +%s)"
+            if (( now - last_active >= 30 * 60 )); then
+              code="$(curl -sS --max-time 25 -o /dev/null -w '%{http_code}' https://chatrag.app/api/lifecycle/ready || true)"
+              if [[ "$code" == 503 ]]; then
+                sleep_seen=true
+                break
+              fi
+            fi
+            sleep 45
+          done
+          if [[ "$sleep_seen" != true ]]; then
+            echo "Production did not reach a verified idle database window during this run."
+            exit 1
+          fi
+          script="$(cat <<'JS'
+          import { Storage } from '@google-cloud/storage'
+          const auth = new Storage().authClient
+          const project = await auth.getProjectId()
+          const token = await auth.getAccessToken()
+          const instance = await fetch(`https://sqladmin.googleapis.com/sql/v1beta4/projects/${project}/instances/chatrag-db-instance`, {
+            headers: { Authorization: `Bearer ${token}` },
+          })
+          if (!instance.ok) throw new Error('Could not inspect Cloud SQL')
+          const status = await instance.json()
+          if (status.settings?.activationPolicy !== 'NEVER') {
+            throw new Error('Cloud SQL is no longer stopped')
+          }
+          JS
+          )"
+          gcloud run jobs deploy chatrag-sleep-check --project "$PROJECT_ID" --region "$region" \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:a46185ae25f819609b8a63af3cea9456e8785da2" \
+            --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 60s \
+            --command node --args "^~^--input-type=module~--eval~$script" --quiet
+          gcloud run jobs execute chatrag-sleep-check --project "$PROJECT_ID" --region "$region" --wait
+          echo "Cloud SQL activation policy is NEVER after natural inactivity."
+      - name: Wake Cloud SQL through Firebase and verify the same conversation
+        run: |
+          for attempt in $(seq 1 36); do
+            data="$(curl -fsS --max-time 25 -X POST https://chatrag.app/api/lifecycle/wake || true)"
+            if [[ -n "$data" ]] && jq -e '.ready == true' <<<"$data" >/dev/null; then
+              curl -fsS --max-time 40 https://chatrag.app/api/conversations/7oGhclnz27qE0gwf |
+                jq -e '.status == "ready"'
+              echo "The frontend wake route started Cloud SQL and the original conversation is ready."
+              exit 0
+            fi
+            sleep 8
+          done
+          echo "The database did not become ready after the wake request."
+          exit 1
