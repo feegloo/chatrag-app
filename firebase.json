@@ -7,6 +7,7 @@
       { "source": "/index.html", "headers": [{"key":"Cache-Control","value":"no-cache"}] }
     ],
     "rewrites": [
+      { "source": "/api/lifecycle/wake", "run": { "serviceId": "chatrag-lifecycle", "region": "europe-west1" } },
       { "source": "/api/**", "run": { "serviceId": "chatrag", "region": "europe-west1" } },
       { "source": "**", "destination": "/index.html" }
     ]

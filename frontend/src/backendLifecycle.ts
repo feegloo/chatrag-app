@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 
-const enabled = import.meta.env.VITE_BACKEND_LIFECYCLE === 'true'
+export const backendLifecycleEnabled = import.meta.env.VITE_BACKEND_LIFECYCLE === 'true'
 const apiBase = (import.meta.env.VITE_LIFECYCLE_BASE_URL || '/api').replace(/\/$/, '')
 const readyForMs = 20 * 60 * 1000
 const startTimeoutMs = 15 * 60 * 1000
@@ -34,7 +34,7 @@ async function pollReadiness() {
 }
 
 export function waitForBackend(): Promise<void> {
-  if (!enabled || Date.now() - readyAt < readyForMs) return Promise.resolve()
+  if (!backendLifecycleEnabled || Date.now() - readyAt < readyForMs) return Promise.resolve()
   if (pending) return pending
   initializingBackend.value = true
   pending = pollReadiness().finally(() => {

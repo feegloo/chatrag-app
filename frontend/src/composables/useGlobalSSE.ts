@@ -16,6 +16,7 @@
  */
 
 import { onUnmounted, ref, type Ref } from 'vue'
+import { backendLifecycleEnabled, waitForBackend } from '../backendLifecycle'
 
 export type SSEEvent = {
   event: string
@@ -59,15 +60,29 @@ const refs = new Map<string, Ref<SSEEvent | null>>()
 const subscribed = new Set<string>()
 let source: EventSource | null = null
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let idleTimer: ReturnType<typeof setTimeout> | undefined
+let connectionVersion = 0
+let lastInteraction = Date.now()
+const streamIdleMs = 30 * 60 * 1000
 
 function apiBase(): string {
   return (import.meta.env?.VITE_API_BASE_URL as string | undefined) || '/api'
 }
 
-function openConnection(): void {
+async function openConnection() {
+  const version = ++connectionVersion
   source?.close()
   source = null
   if (subscribed.size === 0) return
+  if (backendLifecycleEnabled) {
+    if (Date.now() - lastInteraction >= streamIdleMs) return
+    try {
+      await waitForBackend()
+    } catch {
+      return
+    }
+    if (version !== connectionVersion || subscribed.size === 0) return
+  }
 
   const ids = [...subscribed].join(',')
   source = new EventSource(`${apiBase()}/events?ids=${encodeURIComponent(ids)}`)
@@ -93,6 +108,23 @@ function scheduleReopen(): void {
   debounceTimer = setTimeout(openConnection, 80)
 }
 
+function trackInteraction() {
+  lastInteraction = Date.now()
+  if (idleTimer) clearTimeout(idleTimer)
+  if (subscribed.size === 0) return
+  if (!source) scheduleReopen()
+  idleTimer = setTimeout(() => {
+    connectionVersion++
+    source?.close()
+    source = null
+  }, streamIdleMs)
+}
+
+if (backendLifecycleEnabled && typeof window !== 'undefined') {
+  window.addEventListener('pointerdown', trackInteraction, { passive: true })
+  window.addEventListener('keydown', trackInteraction, { passive: true })
+}
+
 // ── Public API ──────────────────────────────────────────────────────────────
 
 /**
@@ -110,6 +142,7 @@ export function subscribeConversation(conversationId: string): Ref<SSEEvent | nu
   }
   if (!subscribed.has(conversationId)) {
     subscribed.add(conversationId)
+    if (backendLifecycleEnabled) trackInteraction()
     scheduleReopen()
   }
   return refs.get(conversationId)!
