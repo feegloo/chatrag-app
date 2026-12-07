@@ -113,6 +113,17 @@ def _download_from_gcs(gs_uri: str) -> str:
     return local_path
 
 
+def _persist_indexing_artifacts(conversation_id: str, directory: Path) -> None:
+    from google.cloud import storage
+
+    bucket = storage.Client().bucket(os.environ["GCS_BUCKET"])
+    for name in ("_raw_text.json", "_page_summaries.json", "_chapters.json"):
+        artifact = directory / name
+        if artifact.is_file():
+            blob = bucket.blob(f"indexing-artifacts/{conversation_id}/{name}")
+            blob.upload_from_filename(artifact, content_type="application/json")
+
+
 def _process_message(message, *, report_retry_error=True) -> None:
     """Handle a single Pub/Sub message.
 
@@ -191,6 +202,8 @@ def _process_message(message, *, report_retry_error=True) -> None:
 
         def on_progress(event_type: str, data: dict) -> None:
             enriched = dict(data)
+            if event_type == "complete" and os.environ.get("INDEX_JOB_MANIFEST") and local_paths:
+                _persist_indexing_artifacts(payload.conversation_id, Path(local_paths[0]).parent)
             if event_type in ("welcome_message", "complete"):
                 enriched.setdefault(
                     "_meta",

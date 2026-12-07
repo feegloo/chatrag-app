@@ -1,5 +1,6 @@
 import path from 'node:path'
 import fs from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { Storage } from '@google-cloud/storage'
 import { generateShortId } from '../utils/id.js'
 import { config } from '../config.js'
@@ -115,6 +116,25 @@ export async function downloadFromGcs(gcsKey: string, localPath: string): Promis
   const bucket = getGcsClient().bucket(config.gcsBucket)
   await bucket.file(gcsKey).download({ destination: localPath })
   return localPath
+}
+
+export async function restoreIndexingArtifacts(conversationId: string, localDir: string) {
+  if (!process.env.INDEXING_RUN_JOB || config.storageProvider !== 'gcs') return
+  await Promise.all(['_raw_text.json', '_page_summaries.json', '_chapters.json'].map(async (name) => {
+    const localPath = path.join(localDir, name)
+    try {
+      await fs.access(localPath)
+    } catch {
+      const temporaryPath = `${localPath}.${randomUUID()}.tmp`
+      try {
+        await downloadFromGcs(`indexing-artifacts/${conversationId}/${name}`, temporaryPath)
+        await fs.rename(temporaryPath, localPath)
+      } catch (error) {
+        await fs.rm(temporaryPath, { force: true })
+        if ((error as { code?: number }).code !== 404) throw error
+      }
+    }
+  }))
 }
 
 /**

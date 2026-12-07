@@ -36,7 +36,7 @@ import {
 } from '../utils/inspired-image.js'
 import { findReusableImage, registerReusableImage } from '../python/reusable-image.js'
 import { insertGeneratedImage } from '../repositories/generated-images.js'
-import { uploadLocalFileToGcs } from '../storage/gcs-storage.js'
+import { restoreIndexingArtifacts, uploadLocalFileToGcs } from '../storage/gcs-storage.js'
 import { getRequestId, startHeartbeat } from '../middleware/requestId.js'
 import { resolveConversationLanguage } from '../utils/conversation-language.js'
 
@@ -143,6 +143,9 @@ askRouter.post('/ask', async (ctx) => {
   })
 
   const storageDir = path.join(config.storageRoot, data.conversation.storage_namespace)
+  await restoreIndexingArtifacts(data.conversation.storage_namespace, storageDir).catch((error) => {
+    console.warn('[indexing] Could not restore stored document context', error)
+  })
 
   // Internal "idea file" — generated once at indexing time. Threads inherit
   // their parent's wiki via storage_namespace fallback inside the repo helper.

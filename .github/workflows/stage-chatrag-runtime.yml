@@ -1,0 +1,106 @@
+name: Stage ChatRAG runtime
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths:
+      - '.github/workflows/stage-chatrag-runtime.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chatrag-runtime-staging
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: docker/setup-buildx-action@v3
+      - name: Publish the candidate image
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud auth configure-docker gcr.io --quiet
+          docker buildx build --push \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
+            --tag "gcr.io/$PROJECT_ID/chatrag-cost-stage:$GITHUB_SHA" .
+      - name: Apply the additive vector schema
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          umask 077
+          python3 -c 'import json,os; json.dump({"DATABASE_URL": os.environ["DATABASE_URL"]},open(os.environ["RUNNER_TEMP"]+"/migration-env.json","w"))'
+          gcloud run jobs deploy chatrag-vector-migrate \
+            --project "$PROJECT_ID" --region europe-west1 \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:$GITHUB_SHA" \
+            --network default --subnet default --vpc-egress private-ranges-only \
+            --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 2m \
+            --command node --args dist/migrate-vectors.js \
+            --env-vars-file "$RUNNER_TEMP/migration-env.json" --quiet
+          gcloud run jobs execute chatrag-vector-migrate \
+            --project "$PROJECT_ID" --region europe-west1 --wait
+      - name: Stage on-demand indexing and backend
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          REPLICATE_API_TOKEN: ${{ secrets.REPLICATE_API_TOKEN }}
+          DEBUG_USER: ${{ secrets.DEBUG_USER }}
+          DEBUG_PASS: ${{ secrets.DEBUG_PASS }}
+        run: |
+          umask 077
+          export JOB_RESOURCE="projects/$PROJECT_ID/locations/europe-west1/jobs/chatrag-index-on-demand"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          target = Path(os.environ["RUNNER_TEMP"])
+          project = os.environ["PROJECT_ID"]
+          common = {
+              "DATABASE_URL": os.environ["DATABASE_URL"],
+              "GCS_BUCKET": os.environ.get("GCS_BUCKET") or f"chatrag-storage-{project}",
+              "OPENAI_API_KEY": os.environ["OPENAI_API_KEY"],
+              "CHROMA_MODE": "postgres",
+              "STORAGE_PROVIDER": "gcs",
+              "OTEL_SDK_DISABLED": "true",
+          }
+          worker = common | {
+              "INDEX_JOB_MAX_RETRIES": "1",
+              "JOB_TIMEOUT_SEC": "840",
+          }
+          backend = common | {
+              "WORKER_MODE": "cloud_run",
+              "INDEXING_RUN_JOB": os.environ["JOB_RESOURCE"],
+              "REPLICATE_API_TOKEN": os.environ.get("REPLICATE_API_TOKEN", ""),
+              "DEBUG_USER": os.environ.get("DEBUG_USER", ""),
+              "DEBUG_PASS": os.environ.get("DEBUG_PASS", ""),
+          }
+          (target / "worker-env.json").write_text(json.dumps(worker))
+          (target / "backend-env.json").write_text(json.dumps(backend))
+          PY
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$GITHUB_SHA"
+          gcloud run jobs deploy chatrag-index-on-demand \
+            --project "$PROJECT_ID" --region europe-west1 --image "$image" \
+            --network default --subnet default --vpc-egress private-ranges-only \
+            --memory 2Gi --cpu 2 --max-retries 1 --task-timeout 15m \
+            --command /app/python/.venv/bin/python --args /app/python/src/worker_pubsub.py \
+            --env-vars-file "$RUNNER_TEMP/worker-env.json" --quiet
+          gcloud run deploy chatrag-cost-stage \
+            --project "$PROJECT_ID" --region europe-west1 --image "$image" \
+            --network default --subnet default --vpc-egress private-ranges-only \
+            --memory 1Gi --cpu 2 --timeout 1800 --min 0 --max 1 \
+            --no-allow-unauthenticated --env-vars-file "$RUNNER_TEMP/backend-env.json" --quiet
+          url="$(gcloud run services describe chatrag-cost-stage \
+            --project "$PROJECT_ID" --region europe-west1 --format='value(status.url)')"
+          curl -fsS --max-time 60 -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$url/health"
