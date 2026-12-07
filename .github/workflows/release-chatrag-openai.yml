@@ -1,0 +1,164 @@
+name: Release verified ChatRAG models
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/release-chatrag-openai.yml']
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+
+env:
+  REGION: europe-west1
+  CANDIDATE: 491b8a80807539ea7f677e6479e6eb8bd7c96824
+  EXPECTED_MAIN: 9f2c4f8b1148d38c3efd6890a82a56c3f5e27667
+  INDEXING_JOB: chatrag-index-on-demand
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Require a successful natural sleep and wake cycle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ((attempt=1; attempt<=65; attempt++)); do
+            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47920175615" --jq '[.status,.conclusion] | join(" ")')"
+            case "$result" in
+              "completed success") exit 0 ;;
+              "completed "*) echo "::error::Natural lifecycle test ended with $result."; exit 1 ;;
+            esac
+            sleep 45
+          done
+          echo "::error::Natural lifecycle test did not finish in time."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the release image
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE"
+          gcloud auth configure-docker gcr.io --quiet
+          docker buildx build --load --cache-from type=gha --tag "$image" .
+      - name: Test live text and progressive image generation
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE"
+          docker run --rm -i --entrypoint /app/python/.venv/bin/python \
+            -e OPENAI_API_KEY -e PYTHONPATH=/app/python/src "$image" - <<'PY'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          from openai import OpenAI
+
+          from shared.config import get_settings
+          from shared.image_gen import generate_image_streaming
+          from shared.llm_instrument import traced_openai_call
+          from shared.rag import get_llm
+
+          settings = get_settings()
+          assert settings.openai_chat_model == "gpt-6.2-astra"
+          assert settings.openai_image_model == "gpt-image-2.6-sunburst"
+          prompt = "Reply with only the word ready."
+          pieces = list(get_llm().stream(prompt))
+          assert "ready" in "".join(piece.text for piece in pieces).lower()
+          text, _ = traced_openai_call(
+              client=OpenAI(timeout=90, max_retries=1),
+              model=settings.openai_chat_model,
+              messages=[{"role": "user", "content": prompt}],
+              operation="model_release_smoke",
+              temperature=0.4,
+              max_completion_tokens=120,
+          )
+          assert "ready" in text.lower()
+          print("GPT-6.2 Astra streaming and direct calls passed.", flush=True)
+
+          def check_image(directory, prompt, references=None):
+              events = list(generate_image_streaming(
+                  prompt, directory, reference_image_paths=references, partial_images=1
+              ))
+              assert any(event["type"] == "partial" for event in events)
+              complete = [event for event in events if event["type"] == "completed"]
+              assert len(complete) == 1
+              path = Path(directory) / complete[0]["file_name"]
+              assert path.stat().st_size > 0
+              return str(path)
+
+          with TemporaryDirectory() as output:
+              original = check_image(output, "A minimal orange circle centered on light gray.")
+              check_image(output, "Change the circle to blue.", references=[original])
+          print("GPT-Image 2.6 Sunburst streamed generation and image editing passed.", flush=True)
+          PY
+          docker push "$image"
+      - name: Verify the new revision and update production
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          current_main() {
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha
+          }
+          if [[ "$(current_main)" != "$EXPECTED_MAIN" ]]; then
+            echo "::error::The main branch advanced during validation."
+            exit 1
+          fi
+
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE"
+          gcp_args=(--project "$PROJECT_ID" --region "$REGION" --quiet)
+          old_revision="$(gcloud run services describe chatrag "${gcp_args[@]}" --format=json |
+            jq -er '.status.traffic[] | select(.percent == 100) | .revisionName')"
+          old_job_image="$(gcloud run jobs describe "$INDEXING_JOB" "${gcp_args[@]}" --format=json |
+            jq -er '.spec.template.spec.template.spec.containers[0].image')"
+
+          gcloud run deploy chatrag "${gcp_args[@]}" --image "$image" --no-traffic \
+            --revision-suffix "openai-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" --tag openai-candidate
+          tagged_revision="$(gcloud run services describe chatrag "${gcp_args[@]}" --format=json |
+            jq -ec '.status.traffic[] | select(.tag == "openai-candidate")')"
+          candidate_revision="$(jq -er .revisionName <<<"$tagged_revision")"
+          candidate_url="$(jq -er .url <<<"$tagged_revision")"
+
+          curl -fsS --max-time 50 --retry 4 --retry-all-errors --retry-delay 4 "$candidate_url/api/lifecycle/ready" |
+            jq -e '.ready == true or .status == "ready" or .ok == true'
+          curl -fsS --max-time 30 "$candidate_url/api/conversations/7oGhclnz27qE0gwf" |
+            jq -e '.conversationId == "7oGhclnz27qE0gwf" and .status == "ready"'
+          [[ "$(current_main)" == "$EXPECTED_MAIN" ]]
+
+          restore_backend=false
+          restore_indexer=false
+          rollback() {
+            if [[ "$restore_backend" == true ]]; then
+              gcloud run services update-traffic chatrag "${gcp_args[@]}" --to-revisions "$old_revision=100"
+            fi
+            if [[ "$restore_indexer" == true ]]; then
+              gcloud run jobs update "$INDEXING_JOB" "${gcp_args[@]}" --image "$old_job_image"
+            fi
+          }
+          trap rollback EXIT
+          restore_indexer=true
+          gcloud run jobs update "$INDEXING_JOB" "${gcp_args[@]}" --image "$image"
+          restore_backend=true
+          gcloud run services update-traffic chatrag "${gcp_args[@]}" --to-revisions "$candidate_revision=100"
+          curl -fsS --max-time 30 --retry 4 --retry-all-errors --retry-delay 4 https://chatrag.app/api/health |
+            jq -e '.ok == true'
+          curl -fsS --max-time 30 https://chatrag.app/api/conversations/7oGhclnz27qE0gwf |
+            jq -e '.conversationId == "7oGhclnz27qE0gwf" and .status == "ready"'
+          gcloud run services update-traffic chatrag "${gcp_args[@]}" --to-latest --remove-tags openai-candidate
+          [[ "$(current_main)" == "$EXPECTED_MAIN" ]]
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$CANDIDATE" --jq .object.sha
+          trap - EXIT
