@@ -1,0 +1,33 @@
+name: Check ChatRAG OpenAI model availability
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/check-chatrag-openai-models.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Inspect production model selection and candidate availability
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          gcloud run services describe chatrag --project "$PROJECT_ID" --region europe-west1 --format=json |
+            jq -c '[.spec.template.spec.containers[0].env[] | select(.name | IN("OPENAI_CHAT_MODEL","OPENAI_IMAGE_MODEL","OPENAI_REASONING_EFFORT","LLM_PROVIDER")) | {name,value}]'
+          gcloud run jobs describe chatrag-index-on-demand --project "$PROJECT_ID" --region europe-west1 --format=json |
+            jq -c '[.spec.template.spec.template.spec.containers[0].env[] | select(.name | IN("OPENAI_CHAT_MODEL","OPENAI_IMAGE_MODEL","OPENAI_REASONING_EFFORT","LLM_PROVIDER")) | {name,value}]'
+          for model in gpt-6.2-astra gpt-image-2.6-sunburst; do
+            response="$(curl -sS --max-time 25 -H "Authorization: Bearer $OPENAI_API_KEY" \
+              "https://api.openai.com/v1/models/$model")"
+            jq -c --arg requested "$model" '{requested:$requested,available:(.id==$requested),error:(.error.code // null)}' <<<"$response"
+          done
