@@ -1,0 +1,30 @@
+name: Scale idle ChatRAG backend to zero
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/scale-chatrag-to-zero.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  scale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Remove minimum instance and verify the live API
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud run services update chatrag --project "$PROJECT_ID" --region europe-west1 --min 0 --quiet
+          gcloud run services describe chatrag --project "$PROJECT_ID" --region europe-west1 --format=json |
+            jq -e '(.metadata.annotations["run.googleapis.com/minScale"] // "0") == "0" and
+              (.spec.template.metadata.annotations["autoscaling.knative.dev/minScale"] // "0") == "0"'
+          curl -fsS --max-time 60 https://chatrag.app/api/health | jq -e '.ok == true'
+          curl -fsS --max-time 30 https://chatrag.app/api/conversations/7oGhclnz27qE0gwf |
+            jq -e '.status == "ready"'
