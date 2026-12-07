@@ -12,6 +12,10 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def uses_gpt_62(model: str) -> bool:
+    return model.startswith("gpt-6.2-")
+
+
 @dataclass
 class Settings:
     openai_api_key: str
@@ -47,10 +51,8 @@ class Settings:
 def get_settings() -> Settings:
     return Settings(
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
-        openai_chat_model=os.getenv("OPENAI_CHAT_MODEL", "gpt-5.4-mini"),
-        # Keep gpt-image-2 as default because progressive partial frames
-        # (used by UI morph effect) are implemented on its streaming path.
-        openai_image_model=os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2"),
+        openai_chat_model=os.getenv("OPENAI_CHAT_MODEL", "gpt-6.2-astra"),
+        openai_image_model=os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2.6-sunburst"),
         openai_embedding_model=os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"),
         openai_reasoning_effort=os.getenv("OPENAI_REASONING_EFFORT", "low"),
         chroma_mode=os.getenv("CHROMA_MODE", "local"),

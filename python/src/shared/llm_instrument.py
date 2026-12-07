@@ -15,6 +15,7 @@ from typing import Any
 import sentry_sdk
 from opentelemetry import trace
 
+from .config import uses_gpt_62
 from .otel import get_meter, get_tracer
 from .prompt_history import log_prompt
 
@@ -294,6 +295,13 @@ def traced_openai_call(
         start = time.monotonic()
         try:
             create_kwargs = {"model": model, "messages": messages, **kwargs}
+            if uses_gpt_62(model):
+                for parameter in ("temperature", "top_p", "logprobs", "top_logprobs", "seed"):
+                    create_kwargs.pop(parameter, None)
+                if create_kwargs.get("reasoning_effort") in (None, "none", "minimal"):
+                    create_kwargs["reasoning_effort"] = "low"
+                if max_completion_tokens is not None:
+                    max_completion_tokens = max(max_completion_tokens, 512)
             if max_completion_tokens is not None:
                 create_kwargs["max_completion_tokens"] = max_completion_tokens
             resp = client.chat.completions.create(**create_kwargs)

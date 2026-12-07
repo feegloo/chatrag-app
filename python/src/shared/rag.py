@@ -11,7 +11,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 
 from .chapters import ChapterInfo, chapters_from_serializable
-from .config import get_settings
+from .config import get_settings, uses_gpt_62
 from .lang_detect import detect_language as _detect_language
 from .languages import LANG_NAMES as _LANG_NAMES
 from .llm_instrument import traced_llm_call
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 _MATCHED_PAGES_MAX_CHARS = 40_000
 
 # Hard cap on total prompt tokens sent to the LLM.
-# gpt-5.4-mini has a 272K token context limit. We use 255K to leave
+# Stay below the 272K short-context pricing threshold and leave
 # a 17K buffer for safety and account for tokenization variations.
 _MAX_PROMPT_TOKENS = 255_000
 
@@ -257,25 +257,27 @@ def get_llm() -> Any:
 
     # --- OpenAI path ---
     cache_key = f"openai:{settings.openai_chat_model}:{settings.openai_reasoning_effort}"
-    if _llm_instance is not None and _llm_provider_key == cache_key:
-        seed = random.choice(_SEED_OPTIONS)
-        return _llm_instance.bind(seed=seed)
+    gpt_62 = uses_gpt_62(settings.openai_chat_model)
+    if _llm_instance is None or _llm_provider_key != cache_key:
+        if not settings.openai_api_key:
+            raise ValueError("OpenAI API key not configured. Set OPENAI_API_KEY environment variable")
 
-    if not settings.openai_api_key:
-        raise ValueError("OpenAI API key not configured. Set OPENAI_API_KEY environment variable")
+        effort = settings.openai_reasoning_effort
+        if gpt_62 and effort in {"none", "minimal"}:
+            effort = "low"
+        temperature = {} if gpt_62 else {"temperature": _DEFAULT_LLM_TEMPERATURE}
+        logger.info("Using OpenAI model: %s (reasoning_effort=%s)", settings.openai_chat_model, effort)
+        _llm_instance = ChatOpenAI(
+            model=settings.openai_chat_model,
+            api_key=settings.openai_api_key,
+            reasoning_effort=effort,
+            timeout=180.0,
+            **temperature,
+        )
+        _llm_provider_key = cache_key
 
-    logger.info(
-        f"🤖 Using OpenAI model: {settings.openai_chat_model} (reasoning_effort={settings.openai_reasoning_effort})"
-    )
-    _llm_instance = ChatOpenAI(
-        model=settings.openai_chat_model,
-        api_key=settings.openai_api_key,
-        temperature=_DEFAULT_LLM_TEMPERATURE,
-        reasoning_effort=settings.openai_reasoning_effort,
-        timeout=180.0,
-    )
-    _llm_provider_key = cache_key
-
+    if gpt_62:
+        return _llm_instance
     seed = random.choice(_SEED_OPTIONS)
     logger.info(f"🎲 Selected random seed: {seed}")
     return _llm_instance.bind(seed=seed)
