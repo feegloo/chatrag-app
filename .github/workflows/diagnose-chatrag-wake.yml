@@ -17,10 +17,13 @@ jobs:
       - name: Read Cloud SQL state using the existing runtime identity
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
         run: |
           script="$(cat <<'JS'
           import { Storage } from '@google-cloud/storage'
-          const auth = new Storage().authClient
+          const storage = new Storage()
+          const auth = storage.authClient
+          const results = []
           const project = await auth.getProjectId()
           const token = await auth.getAccessToken()
           const headers = { Authorization: `Bearer ${token}` }
@@ -28,14 +31,15 @@ jobs:
           for (const suffix of ['/instances/chatrag-db-instance', '/operations?instance=chatrag-db-instance&maxResults=3']) {
             const response = await fetch(base + suffix, { headers })
             const data = await response.json()
-            if (data.items) console.log(JSON.stringify(data.items.map(x => ({name:x.name,status:x.status,type:x.operationType,start:x.startTime,end:x.endTime,error:x.error}))))
-            else console.log(JSON.stringify({http:response.status,state:data.state,activationPolicy:data.settings?.activationPolicy,error:data.error}))
+            if (data.items) results.push(data.items.map(x => ({name:x.name,status:x.status,type:x.operationType,start:x.startTime,end:x.endTime,error:x.error})))
+            else results.push({http:response.status,state:data.state,activationPolicy:data.settings?.activationPolicy,error:data.error})
           }
+          await storage.bucket(process.env.DIAGNOSTIC_BUCKET).file("lifecycle/wake-diagnostic.json").save(JSON.stringify(results))
           JS
           )"
           gcloud run jobs deploy chatrag-sleep-check --project "$PROJECT_ID" --region europe-west1 \
             --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:a46185ae25f819609b8a63af3cea9456e8785da2" \
             --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 60s \
-            --command node --args "^~^--input-type=module~--eval~$script" --quiet
+            --update-env-vars "DIAGNOSTIC_BUCKET=${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}" --command node --args "^~^--input-type=module~--eval~$script" --quiet
           gcloud run jobs execute chatrag-sleep-check --project "$PROJECT_ID" --region europe-west1 --wait
-          gcloud run jobs logs read chatrag-sleep-check --project "$PROJECT_ID" --region europe-west1 --limit 8
+          gcloud storage cat "gs://${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}/lifecycle/wake-diagnostic.json"
