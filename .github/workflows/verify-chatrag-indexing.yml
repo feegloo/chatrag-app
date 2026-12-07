@@ -1,0 +1,92 @@
+name: Verify ChatRAG indexing
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/verify-chatrag-indexing.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify the PDF indexing pipeline
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          python3 -m pip install --quiet google-auth requests
+          export STAGE_URL="$(gcloud run services describe chatrag-cost-stage \
+            --project "$PROJECT_ID" --region europe-west1 --format='value(status.url)')"
+          python3 - <<'PY'
+          import io
+          import os
+          import time
+
+          import requests
+          from google.auth.transport.requests import Request
+          from google.oauth2.id_token import fetch_id_token
+
+          url = os.environ["STAGE_URL"]
+          if not url:
+              raise SystemExit("Candidate service has no URL")
+          session = requests.Session()
+          session.headers["Authorization"] = "Bearer " + fetch_id_token(Request(), url)
+          for attempt in range(60):
+              try:
+                  if session.get(url + "/health", timeout=10).ok:
+                      break
+              except requests.RequestException:
+                  pass
+              time.sleep(5)
+          else:
+              raise SystemExit("Candidate backend did not become ready")
+
+          page = b"BT /F1 14 Tf 40 700 Td (ChatRAG deployment test: The fictional lighthouse is painted amber.) Tj ET"
+          objects = [
+              b"<< /Type /Catalog /Pages 2 0 R >>",
+              b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+              b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+              b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+              f"<< /Length {len(page)} >>\nstream\n".encode() + page + b"\nendstream",
+          ]
+          pdf = io.BytesIO()
+          pdf.write(b"%PDF-1.4\n")
+          offsets = []
+          for i, body in enumerate(objects, 1):
+              offsets.append(pdf.tell())
+              pdf.write(f"{i} 0 obj\n".encode() + body + b"\nendobj\n")
+          xref = pdf.tell()
+          pdf.write(b"xref\n0 6\n0000000000 65535 f \n")
+          for offset in offsets:
+              pdf.write(f"{offset:010d} 00000 n \n".encode())
+          pdf.write(f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+
+          response = session.post(url + "/api/upload", timeout=60, files={
+              "files": ("chatrag-staging-smoke-test.pdf", pdf.getvalue(), "application/pdf"),
+          })
+          response.raise_for_status()
+          conversation = response.json()
+          conversation_id = conversation["conversationId"]
+          owner_header = {"X-Conversation-Token": conversation["ownerPassword"]}
+          for attempt in range(60):
+              result = session.get(f"{url}/api/conversations/{conversation_id}", headers=owner_header, timeout=20)
+              result.raise_for_status()
+              status = result.json()
+              if status["status"] == "ready":
+                  print("Synthetic PDF reached ready through Cloud Run Jobs and PostgreSQL.")
+                  break
+              if status["status"] == "failed":
+                  raise SystemExit(f"Candidate indexing failed: {status.get('errorMessage', '')}")
+              time.sleep(5)
+          else:
+              raise SystemExit("Candidate indexing did not finish")
+          PY
