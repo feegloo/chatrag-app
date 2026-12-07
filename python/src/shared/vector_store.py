@@ -30,7 +30,7 @@ EMBED_MAX_TOKENS_PER_BATCH = 200_000  # Stay well under OpenAI's 300K limit;
 EMBED_CHARS_PER_TOKEN = 2  # ~4 chars/token for English; non-English (Polish, CJK)
 # uses fewer chars/token — batches stay safely under 200K limit anyway
 EMBED_MAX_WORKERS = 4  # Parallel embedding requests for very large batches
-CHROMA_BATCH_SIZE = 5000  # Chroma add() limit is ~5461
+VECTOR_WRITE_BATCH_SIZE = 128
 
 # ---------------------------------------------------------------------------
 # Feature flag — set to True to enable hybrid L2 + cosine re-ranking.
@@ -64,7 +64,11 @@ def get_client():
 
     no_telemetry = ChromaSettings(anonymized_telemetry=False)
 
-    if settings.chroma_mode == "cloud":
+    if settings.chroma_mode == "postgres":
+        from .postgres_vectors import PostgresVectorClient
+
+        _chroma_client = PostgresVectorClient(settings.database_url)
+    elif settings.chroma_mode == "cloud":
         _chroma_client = chromadb.CloudClient(
             api_key=settings.chroma_api_key,
             tenant=settings.chroma_tenant,
@@ -242,36 +246,30 @@ def upsert_chunks(collection_name: str, conversation_id: str, chunks: list[Chunk
     client = get_client()
     collection = client.get_or_create_collection(name=collection_name)
 
-    ids = [chunk.chunk_id for chunk in chunks]
-    docs = [chunk.text for chunk in chunks]
-
-    logger.info(f"⚡ Embedding {len(docs)} chunks...")
+    logger.info("Embedding and writing %d chunks in batches", len(chunks))
     with sentry_sdk.start_span(
-        op="processing.create_embeddings", name=f"create embeddings for {len(docs)} chunks"
+        op="processing.create_embeddings", name=f"create embeddings for {len(chunks)} chunks"
     ):
-        vectors = embed_texts(docs)
-    logger.info("✅ Embedding complete")
-
-    metadatas = []
-    for chunk in chunks:
-        metadata = {
-            "conversation_id": conversation_id,
-            "file_name": chunk.file_name,
-            "section": chunk.section or "",
-            "page": chunk.page if chunk.page is not None else -1,
-            **chunk.metadata,
-        }
-        metadatas.append(metadata)
-
-    # Batch upsert to respect Chroma's per-call limits
-    for i in range(0, len(ids), CHROMA_BATCH_SIZE):
-        end = min(i + CHROMA_BATCH_SIZE, len(ids))
-        collection.add(
-            ids=ids[i:end],
-            documents=docs[i:end],
-            embeddings=vectors[i:end],
-            metadatas=metadatas[i:end],
-        )
+        for offset in range(0, len(chunks), VECTOR_WRITE_BATCH_SIZE):
+            batch = chunks[offset : offset + VECTOR_WRITE_BATCH_SIZE]
+            docs = [chunk.text for chunk in batch]
+            metadatas = [
+                {
+                    "conversation_id": conversation_id,
+                    "file_name": chunk.file_name,
+                    "section": chunk.section or "",
+                    "page": chunk.page if chunk.page is not None else -1,
+                    **chunk.metadata,
+                }
+                for chunk in batch
+            ]
+            collection.upsert(
+                ids=[chunk.chunk_id for chunk in batch],
+                documents=docs,
+                embeddings=embed_texts(docs),
+                metadatas=metadatas,
+            )
+    logger.info("Finished writing %d indexed chunks", len(chunks))
 
     return {
         "collection_name": collection_name,

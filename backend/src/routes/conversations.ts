@@ -36,9 +36,67 @@ import { deriveToken } from '../security.js'
 import { SHORT_ID_RE, MAX_FILE_SIZE } from '../constants.js'
 import logger from '../logger.js'
 import { bindStreamLifecycle, isStreamClosed } from '../utils/stream-lifecycle.js'
+import { query } from '../db.js'
+import { publishIndexingJob } from '../indexing-jobs.js'
+import { config } from '../config.js'
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE } })
+const stalledAfterMinutes = 45
 export const conversationsRouter = new Router()
+
+conversationsRouter.post('/conversations/:conversationId/reindex', async (ctx) => {
+  const { conversationId } = ctx.params
+  const role = await resolveConversationRole(conversationId, getConversationToken(ctx))
+  if (role !== 'owner') {
+    ctx.status = 403
+    ctx.body = { error: 'Only the owner can retry indexing' }
+    return
+  }
+  if (!process.env.INDEXING_RUN_JOB || config.storageProvider !== 'gcs') {
+    ctx.status = 503
+    ctx.body = { error: 'On-demand indexing is unavailable' }
+    return
+  }
+  const { conversation, files } = await getConversation(conversationId, role)
+  if (!conversation || !files.length || files.some((file) => !file.storage_key)) {
+    ctx.status = 404
+    ctx.body = { error: 'No stored files available to index' }
+    return
+  }
+  const claimed = await query(
+    `UPDATE conversations
+     SET status = 'processing', error_message = NULL, updated_at = NOW()
+     WHERE id = $1 AND (
+       status = 'failed' OR
+       (status = 'processing' AND updated_at < NOW() - $2 * INTERVAL '1 minute')
+     )`,
+    [conversationId, stalledAfterMinutes],
+  )
+  if (claimed.rowCount !== 1) {
+    ctx.status = 409
+    ctx.body = { error: 'Indexing is active or already complete' }
+    return
+  }
+  try {
+    const jobId = await publishIndexingJob({
+      conversationId,
+      collectionName: conversation.vector_collection_name,
+      storageNamespace: conversation.storage_namespace,
+      filePaths: files.map((file) => `gs://${config.gcsBucket}/${file.storage_key}`),
+      metadata: {
+        uploadedFileNames: files.map((file) => file.original_name),
+        storedToOriginal: Object.fromEntries(
+          files.map((file) => [file.stored_name, file.original_name]),
+        ),
+      },
+    })
+    ctx.status = 202
+    ctx.body = { jobId, status: 'processing' }
+  } catch (error) {
+    await updateConversationStatus(conversationId, 'failed', 'Could not start indexing')
+    throw error
+  }
+})
 
 // POST /conversations — create an empty conversation (no files required)
 conversationsRouter.post('/conversations', async (ctx) => {
@@ -296,11 +354,22 @@ conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
     data.conversation.storage_namespace !== data.conversation.id
       ? data.conversation.storage_namespace
       : undefined
+  const updatedAt = data.conversation.updated_at
+  const canRetryIndexing = Boolean(
+    process.env.INDEXING_RUN_JOB &&
+    config.storageProvider === 'gcs' &&
+    role === 'owner' &&
+    data.files.length &&
+    (data.conversation.status === 'failed' ||
+      (data.conversation.status === 'processing' && updatedAt &&
+        Date.now() - new Date(updatedAt).getTime() >= stalledAfterMinutes * 60_000))
+  )
 
   ctx.body = {
     conversationId: data.conversation.id,
     displayName: data.conversation.display_name || null,
     status: data.conversation.status,
+    canRetryIndexing,
     role,
     parentMessageId: data.conversation.parent_message_id || null,
     parentConversationId: data.conversation.parent_conversation_id || null,

@@ -1,4 +1,5 @@
 import { config } from '../config.js'
+import { beginBackendActivity } from '../lifecycle.js'
 import * as Sentry from '@sentry/node'
 
 function buildTracingHeaders(traceId?: string): Headers {
@@ -89,6 +90,22 @@ export async function* indexConversationStream(options: {
   traceId?: string
   userLanguage?: string
 }): AsyncGenerator<IndexStreamEvent> {
+  const finish = await beginBackendActivity()
+  if (!finish) throw new Error('Backend services are changing state. Please retry indexing.')
+  try {
+    yield* streamIndexing(options)
+  } finally {
+    await finish().catch((error) => console.warn('[lifecycle] Could not release indexing lease', error))
+  }
+}
+
+async function* streamIndexing(options: {
+  conversationId: string
+  collectionName: string
+  files: string[]
+  traceId?: string
+  userLanguage?: string
+}): AsyncGenerator<IndexStreamEvent> {
   const response = await fetch(`${config.pythonServerUrl}/index-stream`, {
     method: 'POST',
     headers: buildTracingHeaders(options.traceId),
@@ -113,6 +130,18 @@ export async function* indexConversationStream(options: {
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let receivedTerminalEvent = false
+
+  function parseEvent(line: string): IndexStreamEvent | undefined {
+    if (!line.trim()) return undefined
+    try {
+      const event = JSON.parse(line) as IndexStreamEvent
+      if (event.event === 'complete' || event.event === 'error') receivedTerminalEvent = true
+      return event
+    } catch {
+      return undefined
+    }
+  }
 
   while (true) {
     const { done, value } = await reader.read()
@@ -123,23 +152,16 @@ export async function* indexConversationStream(options: {
     buffer = lines.pop()! // keep incomplete line in buffer
 
     for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed) continue // skip keepalive
-      try {
-        yield JSON.parse(trimmed) as IndexStreamEvent
-      } catch {
-        // skip malformed lines
-      }
+      const event = parseEvent(line)
+      if (event) yield event
     }
   }
 
-  // Process any remaining buffer
-  if (buffer.trim()) {
-    try {
-      yield JSON.parse(buffer.trim()) as IndexStreamEvent
-    } catch {
-      // skip
-    }
+  const finalEvent = parseEvent(buffer + decoder.decode())
+  if (finalEvent) yield finalEvent
+
+  if (!receivedTerminalEvent) {
+    throw new Error('Document indexing was interrupted before completion')
   }
 }
 

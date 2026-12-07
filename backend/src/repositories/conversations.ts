@@ -60,7 +60,7 @@ export async function updateConversationDisplayName(id: string, displayName: str
 
 export async function getConversation(id: string, _role: ConversationRole = 'viewer') {
   const conversationResult = await query<ConversationRecord>(
-    `SELECT id, salt, display_name, status, storage_namespace, vector_collection_name, indexing_mode, error_message, parent_message_id, parent_conversation_id
+    `SELECT id, salt, display_name, status, storage_namespace, vector_collection_name, indexing_mode, error_message, parent_message_id, parent_conversation_id, updated_at
      FROM conversations
      WHERE id = $1`,
     [id],

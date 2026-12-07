@@ -56,7 +56,7 @@
             </div>
           </div>
           <p v-if="uploading" style="margin-top: 12px; color: #a78bfa; text-align: center">
-            <UploadingDots />
+            <UploadingDots :text="initializingBackend ? 'Initializing backend services...' : undefined" />
           </p>
           <ErrorDetail
             v-if="uploadError.message"
@@ -124,6 +124,7 @@ import ErrorDetail from '../components/ErrorDetail.vue'
 import HomeHero from '../components/HomeHero.vue'
 import HomeLanguageToggle from '../components/HomeLanguageToggle.vue'
 import UploadingDots from '../components/UploadingDots.vue'
+import { initializingBackend } from '../backendLifecycle'
 import { homeT, homeLang } from '../i18n/homeLocale'
 import { IMAGE_GEN_REGEX } from '../utils/markdown'
 import { isUrl } from '../utils/text'
