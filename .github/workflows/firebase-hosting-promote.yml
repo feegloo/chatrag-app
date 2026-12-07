@@ -23,4 +23,4 @@ jobs:
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
         run: |
-          npx --yes firebase-tools@15.38.1 hosting:clone "$PROJECT_ID:@8be82f8cb229c2e8" "$PROJECT_ID:live" --project "$PROJECT_ID" --non-interactive
+          npx --yes firebase-tools@15.38.1 hosting:clone "$PROJECT_ID@8be82f8cb229c2e8" "$PROJECT_ID:live" --project "$PROJECT_ID" --non-interactive
