@@ -26,7 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          obsolete="repos/$GITHUB_REPOSITORY/actions/runs/47922685396"
+          obsolete="repos/$GITHUB_REPOSITORY/actions/runs/47923539662"
           status="$(gh api "$obsolete" --jq .status)"
           if [[ "$status" != completed ]]; then
             gh api --method POST "$obsolete/cancel"
@@ -46,14 +46,16 @@ jobs:
       group: chatrag-runtime-production
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 140
     steps:
       - name: Require a successful natural sleep and wake cycle
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for ((attempt=1; attempt<=65; attempt++)); do
-            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47920175615" --jq '[.status,.conclusion] | join(" ")')"
+          for ((attempt=1; attempt<=155; attempt++)); do
+            verifier="repos/$GITHUB_REPOSITORY/actions/workflows/verify-chatrag-natural-sleep.yml/runs"
+            result="$(gh api --method GET "$verifier" -f head_sha="$GITHUB_SHA" -f event=push \
+              --jq '.workflow_runs[0] | [.status,.conclusion] | join(" ")')"
             case "$result" in
               "completed success") exit 0 ;;
               "completed "*) echo "::error::Natural lifecycle test ended with $result."; exit 1 ;;
