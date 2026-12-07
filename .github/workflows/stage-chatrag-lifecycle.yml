@@ -1,0 +1,55 @@
+name: Stage ChatRAG lifecycle controller
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/stage-chatrag-lifecycle.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Deploy private lifecycle controller
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+        run: |
+          umask 077
+          backend="$(gcloud run services describe chatrag --project "$PROJECT_ID" --region europe-west1 --format='value(status.url)')"
+          [[ -n "$backend" ]]
+          export BACKEND_READY_URL="$backend/api/health"
+          python3 - <<'PY'
+          import json, os, secrets
+          from pathlib import Path
+          project = os.environ["PROJECT_ID"]
+          token = secrets.token_hex(32)
+          print(f"::add-mask::{token}")
+          (Path(os.environ["RUNNER_TEMP"]) / "controller-env.json").write_text(json.dumps({
+              "LIFECYCLE_CONTROLLER": "true",
+              "LIFECYCLE_BUCKET": os.environ.get("GCS_BUCKET") or f"chatrag-storage-{project}",
+              "LIFECYCLE_SQL_INSTANCE": "chatrag-db-instance",
+              "LIFECYCLE_IDLE_TOKEN": token,
+              "LIFECYCLE_BACKEND_READY_URL": os.environ["BACKEND_READY_URL"],
+              "INDEXING_RUN_JOB": f"projects/{project}/locations/europe-west1/jobs/chatrag-index-on-demand",
+          }))
+          PY
+          gcloud run deploy chatrag-lifecycle --project "$PROJECT_ID" --region europe-west1 \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:a46185ae25f819609b8a63af3cea9456e8785da2" \
+            --memory 256Mi --cpu 1 --min 0 --max 2 --timeout 45 \
+            --command node --args dist/lifecycle-controller.js \
+            --no-allow-unauthenticated --env-vars-file "$RUNNER_TEMP/controller-env.json" --quiet
+          url="$(gcloud run services describe chatrag-lifecycle --project "$PROJECT_ID" --region europe-west1 --format='value(status.url)')"
+          id_token="$(gcloud auth print-identity-token --audiences="$url")"
+          curl -fsS --max-time 40 -X POST -H "Authorization: Bearer $id_token" "$url/api/lifecycle/wake" |
+            jq -e '.ready == true'
+          code="$(curl -sS --max-time 40 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $id_token" "$url/api/lifecycle/idle")"
+          [[ "$code" == 401 ]]
