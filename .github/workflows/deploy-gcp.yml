@@ -4,6 +4,12 @@ on:
   push:
     branches:
       - main
+    paths:
+      - 'backend/**'
+      - 'python/**'
+      - 'cloud-function/**'
+      - 'infra/cloudrun/**'
+      - 'Dockerfile'
   workflow_dispatch:
     inputs:
       restore_https:
@@ -50,7 +56,7 @@ jobs:
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
           GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
-          ENABLE_STATIC_CDN: "true"
+          ENABLE_STATIC_CDN: ${{ inputs.restore_https && 'true' || 'false' }}
           RESTORE_HTTPS: ${{ inputs.restore_https && 'true' || 'false' }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

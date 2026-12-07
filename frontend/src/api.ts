@@ -498,15 +498,14 @@ export function getStorageUrl(conversationId: string, fileName: string) {
   return `${getBaseUrl()}/api/storage/${conversationId}/${encodeURIComponent(fileName)}`
 }
 
-/**
- * Resolve a stable same-origin URL for a stored file.
- *
- * The backend returns `/api/storage/:conversationId/:fileName` so PDF and image
- * previews can always embed a local proxy URL instead of expiring signed links.
- */
+/** Resolve the stable storage path against the configured API host. */
+export function resolveApiAssetUrl(url: string) {
+  return url.startsWith('/api/storage/') ? `${getBaseUrl()}${url}` : url
+}
+
 export async function resolveStorageUrl(conversationId: string, fileName: string) {
   const response = await api.get(`/storage/${conversationId}/${encodeURIComponent(fileName)}/url`)
-  return (response.data as { url: string }).url
+  return resolveApiAssetUrl((response.data as { url: string }).url)
 }
 
 export async function requestUploadAccess(conversationId: string, displayName: string) {
