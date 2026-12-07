@@ -5,6 +5,9 @@ on:
     branches: [chatrag-cost-runtime]
     paths:
       - '.github/workflows/stage-chatrag-runtime.yml'
+      - 'python/**'
+      - 'backend/**'
+      - 'Dockerfile'
   workflow_dispatch:
 
 permissions:
@@ -41,7 +44,7 @@ jobs:
           image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$GITHUB_SHA"
           docker pull "$image"
           docker run -d --name chatrag-candidate -p 127.0.0.1:8080:8080 \
-            -e CHROMA_MODE=postgres -e WORKER_MODE=cloud_run -e OTEL_SDK_DISABLED=true "$image"
+            -e HF_HUB_OFFLINE=1 -e CHROMA_MODE=postgres -e WORKER_MODE=cloud_run -e OTEL_SDK_DISABLED=true "$image"
           trap 'docker logs --tail 80 chatrag-candidate; docker rm -f chatrag-candidate' EXIT
           for attempt in $(seq 1 36); do
             if curl -fsS --max-time 2 http://127.0.0.1:8080/health; then exit 0; fi
