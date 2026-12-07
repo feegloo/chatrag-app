@@ -293,6 +293,7 @@ def _process_message(message, *, report_retry_error=True) -> None:
 
 def run_manifest(object_name: str) -> int:
     from google.cloud import storage
+
     from shared.telemetry import flush_processing_errors
 
     bucket = storage.Client().bucket(os.environ["GCS_BUCKET"])

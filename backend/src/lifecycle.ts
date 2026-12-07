@@ -140,7 +140,9 @@ async function indexingJobIsActive() {
   if (!token) throw new Error('Lifecycle service account is unavailable')
   const url = new URL(`https://run.googleapis.com/v2/${indexingJob}/executions`)
   url.searchParams.set('pageSize', '100')
+  let pageToken: string | undefined
   do {
+    if (pageToken) url.searchParams.set('pageToken', pageToken)
     const response = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(10_000),
@@ -154,9 +156,9 @@ async function indexingJobIsActive() {
       if (!execution.completionTime) return true
       return Date.now() - Date.parse(execution.completionTime) < idleMs
     })) return true
-    if (!data.nextPageToken) return false
-    url.searchParams.set('pageToken', data.nextPageToken)
-  } while (true)
+    pageToken = data.nextPageToken
+  } while (pageToken)
+  return false
 }
 
 function hasIdleToken(header: string) {

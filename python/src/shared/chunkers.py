@@ -20,7 +20,10 @@ class Chunk:
 # Keep the markdown recipe local so Cloud Run can start without the recipe hub.
 _MARKDOWN_RULES = RecursiveRules(
     levels=[
-        RecursiveLevel(delimiters=["######", "#####", "####", "###", "##", "#"], include_delim="next"),
+        RecursiveLevel(
+            delimiters=["######", "#####", "####", "###", "##", "#"],
+            include_delim="next",
+        ),
         RecursiveLevel(delimiters=["\n\n", "\n\r"]),
         RecursiveLevel(delimiters=["\n", "\r"]),
         RecursiveLevel(delimiters=[". ", "! ", "? "]),
