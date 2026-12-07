@@ -1,4 +1,4 @@
-name: Verify ChatRAG Hosting cutover
+name: Monitor ChatRAG Hosting certificates
 
 on:
   push:
@@ -10,29 +10,33 @@ permissions:
 jobs:
   inspect:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Verify published DNS
-        run: |
-          for ns in ns51.domaincontrol.com ns52.domaincontrol.com; do
-            for record in chatrag.app _acme-challenge.chatrag.app _acme-challenge.www.chatrag.app; do
-              printf '%s %s\n' "$ns" "$record"
-              dig @"$ns" "$record" TXT +short +time=3 +tries=1
-            done
-          done
-      - name: Read Firebase custom domain and test TLS
+      - name: Wait for Firebase TLS on both domains
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
         run: |
-          set -o pipefail
-          for domain in chatrag.app www.chatrag.app; do
-            curl -fsS -H "Authorization: Bearer $(gcloud auth print-access-token)" \
-              "https://firebasehosting.googleapis.com/v1beta1/projects/$PROJECT_ID/sites/$PROJECT_ID/customDomains/$domain" |
-              jq '{name,hostState,ownershipState,issues,requiredDnsUpdates,cert}'
-            curl -sS --max-time 10 --resolve "$domain:443:199.36.158.100" -o /dev/null \
-              -w "$domain TLS verify=%{ssl_verify_result} HTTP=%{http_code}\n" "https://$domain/" || true
+          token="$(gcloud auth print-access-token)"
+          for attempt in $(seq 1 40); do
+            ready=0
+            for domain in chatrag.app www.chatrag.app; do
+              endpoint="https://firebasehosting.googleapis.com/v1beta1/projects/$PROJECT_ID/sites/$PROJECT_ID/customDomains/$domain"
+              curl -fsS --max-time 10 -H "Authorization: Bearer $token" "$endpoint" | \
+                jq -c '{name,hostState,ownershipState,cert:.cert.state}'
+              if curl -fsS --max-time 10 --resolve "$domain:443:199.36.158.100" -o /dev/null "https://$domain/"; then
+                ready=$((ready + 1))
+              fi
+            done
+            if [[ "$ready" == 2 ]]; then
+              echo "Both Firebase endpoints serve valid TLS."
+              exit 0
+            fi
+            sleep 60
           done
+          echo "At least one Firebase certificate remains unavailable."
+          exit 1
