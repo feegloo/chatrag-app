@@ -2,7 +2,11 @@ name: Deploy ChatRAG static frontend
 
 on:
   push:
-    branches: [chatrag-hosting-preview]
+    branches: [main, chatrag-hosting-preview]
+    paths:
+      - 'frontend/**'
+      - 'firebase.json'
+      - '.github/workflows/firebase-hosting.yml'
   workflow_dispatch:
     inputs:
       target:
@@ -44,7 +48,7 @@ jobs:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           HOSTING_TARGET: ${{ inputs.target }}
         run: |
-          if [ "$HOSTING_TARGET" = live ]; then
+          if [[ "$HOSTING_TARGET" == live || ("$GITHUB_REF_NAME" == main && "$GITHUB_EVENT_NAME" == push) ]]; then
             npx --yes firebase-tools@15.38.1 deploy --only hosting --project "$PROJECT_ID" --non-interactive
           else
             npx --yes firebase-tools@15.38.1 hosting:channel:deploy cost-migration --expires 7d --project "$PROJECT_ID" --non-interactive
