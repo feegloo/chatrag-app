@@ -113,7 +113,18 @@ def _download_from_gcs(gs_uri: str) -> str:
     return local_path
 
 
-def _process_message(message) -> None:
+def _persist_indexing_artifacts(conversation_id: str, directory: Path) -> None:
+    from google.cloud import storage
+
+    bucket = storage.Client().bucket(os.environ["GCS_BUCKET"])
+    for name in ("_raw_text.json", "_page_summaries.json", "_chapters.json"):
+        artifact = directory / name
+        if artifact.is_file():
+            blob = bucket.blob(f"indexing-artifacts/{conversation_id}/{name}")
+            blob.upload_from_filename(artifact, content_type="application/json")
+
+
+def _process_message(message, *, report_retry_error=True) -> None:
     """Handle a single Pub/Sub message.
 
     ACK on success / unrecoverable failure (don't retry broken payloads).
@@ -191,6 +202,8 @@ def _process_message(message) -> None:
 
         def on_progress(event_type: str, data: dict) -> None:
             enriched = dict(data)
+            if event_type == "complete" and os.environ.get("INDEX_JOB_MANIFEST") and local_paths:
+                _persist_indexing_artifacts(payload.conversation_id, Path(local_paths[0]).parent)
             if event_type in ("welcome_message", "complete"):
                 enriched.setdefault(
                     "_meta",
@@ -271,13 +284,51 @@ def _process_message(message) -> None:
             else:
                 logger.exception(f"❌ Job {payload.job_id} failed: {e}")
                 sentry_sdk.capture_exception(e)
-                on_progress("error", {"error": str(e)[:500]})
+                if report_retry_error:
+                    on_progress("error", {"error": str(e)[:500]})
                 message.nack()
         finally:
             executor.shutdown(wait=False)
 
 
+def run_manifest(object_name: str) -> int:
+    from google.cloud import storage
+    from shared.telemetry import flush_processing_errors
+
+    bucket = storage.Client().bucket(os.environ["GCS_BUCKET"])
+    manifest = bucket.blob(object_name)
+
+    class JobMessage:
+        def __init__(self, data):
+            self.data = data
+            self.succeeded = False
+
+        def ack(self):
+            self.succeeded = True
+
+        def nack(self):
+            self.succeeded = False
+
+    message = JobMessage(manifest.download_as_bytes())
+    attempt = int(os.getenv("CLOUD_RUN_TASK_ATTEMPT", "0"))
+    max_retries = int(os.getenv("INDEX_JOB_MAX_RETRIES", "1"))
+    try:
+        _process_message(message, report_retry_error=attempt >= max_retries)
+    finally:
+        flush_processing_errors(timeout=10.0)
+    if not message.succeeded:
+        return 1
+    try:
+        manifest.delete()
+    except Exception:
+        logger.warning("Completed indexing but could not delete its manifest", exc_info=True)
+    return 0
+
+
 def main() -> int:
+    if manifest := os.environ.get("INDEX_JOB_MANIFEST"):
+        return run_manifest(manifest)
+
     from google.cloud import pubsub_v1
 
     from shared.pubsub_client import get_subscription_path

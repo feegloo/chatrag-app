@@ -32,7 +32,7 @@ export async function ensureCollectionIndexed(
   const storageDir = path.join(config.storageRoot, namespace)
 
   // Internal files generated during indexing — must not be re-indexed
-  const INTERNAL_FILE_PREFIXES = ['_raw_text', '_page_summaries']
+  const INTERNAL_FILE_PREFIXES = ['_raw_text', '_page_summaries', '_chapters']
 
   // Check if files exist on local disk
   if (fs.existsSync(storageDir)) {

@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from chonkie import RecursiveChunker, RecursiveRules
+from chonkie import RecursiveChunker, RecursiveLevel, RecursiveRules
 
 
 @dataclass
@@ -17,8 +17,16 @@ class Chunk:
     metadata: dict
 
 
-# Markdown-aware recursive rules (splits at headers before paragraphs)
-_MARKDOWN_RULES = RecursiveRules.from_recipe("markdown")
+# Keep the markdown recipe local so Cloud Run can start without the recipe hub.
+_MARKDOWN_RULES = RecursiveRules(
+    levels=[
+        RecursiveLevel(delimiters=["######", "#####", "####", "###", "##", "#"], include_delim="next"),
+        RecursiveLevel(delimiters=["\n\n", "\n\r"]),
+        RecursiveLevel(delimiters=["\n", "\r"]),
+        RecursiveLevel(delimiters=[". ", "! ", "? "]),
+        RecursiveLevel(),
+    ],
+)
 
 # Shared chunker instance (character-based, ~1600 chars per chunk)
 _chunker = RecursiveChunker(

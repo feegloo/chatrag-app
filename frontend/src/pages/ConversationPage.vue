@@ -72,9 +72,13 @@
 
     <ErrorDetail
       v-if="status.status === 'failed'"
-      :message="'Something went wrong while processing your files. Please try uploading again.'"
+      :message="status.canRetryIndexing ? 'Something went wrong while processing your files.' : 'Something went wrong while processing your files. Please try uploading again.'"
       :raw="status.errorMessage || undefined"
     />
+    <button v-if="status.canRetryIndexing" type="button" :disabled="retryingIndexing" @click="retryIndexing">
+      {{ homeLang === 'pl' ? 'Ponów indeksowanie' : 'Retry indexing' }}
+    </button>
+    <ErrorDetail v-if="retryIndexingError" :message="retryIndexingError" />
 
     <div class="grid" style="grid-template-columns: 1fr">
       <section class="chat-panel">
@@ -241,6 +245,7 @@ import {
   saveConversationToken,
   extractError,
   getConversationWiki,
+  retryConversationIndexing,
   type ConversationStatus,
   type ChatMessage,
 } from '../api'
@@ -641,6 +646,21 @@ watch(
 )
 
 let isLoadingConversation = false
+const retryingIndexing = ref(false)
+const retryIndexingError = ref('')
+
+async function retryIndexing() {
+  retryingIndexing.value = true
+  retryIndexingError.value = ''
+  try {
+    await retryConversationIndexing(conversationId)
+    await loadConversation()
+  } catch (error) {
+    retryIndexingError.value = extractError(error).message
+  } finally {
+    retryingIndexing.value = false
+  }
+}
 
 // Thin wrapper that prevents concurrent calls. If the network throws, the
 // error propagates to the caller so onActivated can gracefully fall back to

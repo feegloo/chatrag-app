@@ -56,6 +56,8 @@ jobs:
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
           GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+          ON_DEMAND_INDEXING: "true"
+          LIFECYCLE_BUCKET: ${{ vars.CHATRAG_LIFECYCLE_ENABLED == 'true' && secrets.GCS_BUCKET || '' }}
           ENABLE_STATIC_CDN: ${{ inputs.restore_https && 'true' || 'false' }}
           RESTORE_HTTPS: ${{ inputs.restore_https && 'true' || 'false' }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}

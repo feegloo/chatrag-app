@@ -1,8 +1,13 @@
 import axios, { AxiosError } from 'axios'
 import { ConversationTokensTable } from './utils/database'
+import { waitForBackend } from './backendLifecycle'
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
+})
+api.interceptors.request.use(async (request) => {
+  await waitForBackend()
+  return request
 })
 
 /** Read the HTTP status from any error (axios or otherwise), if present. */
@@ -123,6 +128,7 @@ export type ChatMessage = {
 }
 
 export type ConversationStatus = {
+  canRetryIndexing?: boolean
   conversationId: string
   displayName: string | null
   status: 'processing' | 'ready' | 'failed'
@@ -145,6 +151,12 @@ export type ConversationStatus = {
     status: 'pending' | 'approved' | 'rejected'
   }>
   errorMessage?: string | null
+}
+
+export async function retryConversationIndexing(conversationId: string) {
+  await api.post(`/conversations/${conversationId}/reindex`, undefined, {
+    headers: authHeaders(conversationId),
+  })
 }
 
 export async function uploadFiles(files: File[], userLanguage?: string) {

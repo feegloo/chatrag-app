@@ -290,10 +290,23 @@ else
   warn "  DATABASE_URL: injected from secret"
 fi
 
-# ── Step 8a: Pub/Sub skipped — inline worker mode ────────────────────────────
-# Indexing runs in-process on the single Cloud Run instance (WORKER_MODE=inline).
-# No Pub/Sub topic or chatrag-worker needed.
-info "Step 8a/9: Skipped Pub/Sub setup (WORKER_MODE=inline)"
+# ── Step 8a: On-demand indexing ────────────────────────────────────────────
+INDEXING_WORKER_MODE="inline"
+VECTOR_MODE="local"
+INDEXING_RUN_JOB=""
+if [[ "${ON_DEMAND_INDEXING:-false}" == "true" ]]; then
+  INDEXING_WORKER_MODE="cloud_run"
+  VECTOR_MODE="postgres"
+  INDEXING_RUN_JOB="projects/${PROJECT_ID}/locations/${REGION}/jobs/chatrag-index-on-demand"
+  info "Step 8a/9: Deploying the on-demand indexing job"
+  gcloud run jobs deploy chatrag-index-on-demand \
+    --project "$PROJECT_ID" --region "$REGION" --image "${IMAGE}:latest" \
+    --network default --subnet default --vpc-egress private-ranges-only \
+    --memory 2Gi --cpu 2 --max-retries 1 --task-timeout 15m \
+    --command /app/python/.venv/bin/python --args /app/python/src/worker_pubsub.py \
+    --set-env-vars "DATABASE_URL=${DATABASE_URL},OPENAI_API_KEY=${OPENAI_API_KEY},GCS_BUCKET=${GCS_BUCKET},STORAGE_PROVIDER=gcs,CHROMA_MODE=postgres,OTEL_SDK_DISABLED=true,INDEX_JOB_MAX_RETRIES=1,JOB_TIMEOUT_SEC=840" \
+    --quiet
+fi
 
 # --cpu-boost \
 gcloud run deploy "$SERVICE_NAME" \
@@ -314,7 +327,7 @@ gcloud run deploy "$SERVICE_NAME" \
   --set-env-vars "\
 NODE_ENV=production,\
 DATABASE_URL=${DATABASE_URL},\
-CHROMA_MODE=local,\
+CHROMA_MODE=${VECTOR_MODE},\
 ANONYMIZED_TELEMETRY=False,\
 OTEL_ENABLED=false,\
 OTEL_SDK_DISABLED=true,\
@@ -328,7 +341,9 @@ PYTHON_SERVER_URL=http://localhost:8321,\
 DEBUG_USER=${DEBUG_USER:-chatrag},\
 DEBUG_PASS=${DEBUG_PASS:-chatragadmin},\
 STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY},\
-WORKER_MODE=inline"
+WORKER_MODE=${INDEXING_WORKER_MODE},\
+INDEXING_RUN_JOB=${INDEXING_RUN_JOB},\
+LIFECYCLE_BUCKET=${LIFECYCLE_BUCKET:-}"
 
 # ── Step 8b: Deploy chatrag-worker (Cloud Run Worker Pool, Pub/Sub-driven) ──
 # Lightweight Python-only container (no Node, no frontend) that pulls from
@@ -596,8 +611,7 @@ fi
 echo ""
 echo "═══════════════════════════════════════════════════════════════"
 echo -e "  ${GREEN}Deployed!${NC}  $SERVICE_URL"
-echo "  Worker mode:    inline (indexing runs in-process on this instance)"
-echo "  Worker pool:    disabled"
+echo "  Worker mode:    ${INDEXING_WORKER_MODE}"
 if [[ "${ENABLE_STATIC_CDN}" == "true" ]]; then
   echo "  Static CDN:     enabled (GCS + Cloud CDN + HTTPS LB)"
   echo "  Static bucket:  gs://${STATIC_BUCKET}"
@@ -612,5 +626,4 @@ if [[ -n "$FUNCTION_URL" ]]; then
   echo "  Function URL:   ${FUNCTION_URL}"
   echo "  UI env var:     VITE_CLOUD_FUNCTION_UPLOAD_URL=${FUNCTION_URL}/upload"
 fi
-echo "  PDF offload:    Pub/Sub pull → chatrag-worker pool (idle replicas fetch next job)"
 echo "═══════════════════════════════════════════════════════════════"
