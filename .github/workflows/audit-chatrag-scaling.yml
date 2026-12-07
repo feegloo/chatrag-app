@@ -1,0 +1,39 @@
+name: Audit ChatRAG scale to zero
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/audit-chatrag-scaling.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read Cloud Run scaling without exposing application secrets
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud run services list --project "$PROJECT_ID" --platform managed --format=json |
+            jq 'map({name: .metadata.name,region: .metadata.labels["cloud.googleapis.com/location"],
+              serviceMin: .metadata.annotations["run.googleapis.com/minScale"],
+              manualInstances: .metadata.annotations["run.googleapis.com/manualInstanceCount"],
+              scalingMode: .metadata.annotations["run.googleapis.com/scalingMode"],
+              revisionMin: .spec.template.metadata.annotations["autoscaling.knative.dev/minScale"],
+              revisionMax: .spec.template.metadata.annotations["autoscaling.knative.dev/maxScale"],
+              cpuThrottling: .spec.template.metadata.annotations["run.googleapis.com/cpu-throttling"],
+              traffic: [.status.traffic[]? | {revisionName,percent,tag}]})'
+          gcloud run jobs list --project "$PROJECT_ID" --region europe-west1 --format=json |
+            jq 'map({name:.metadata.name,lastExecution:.status.latestCreatedExecution})'
+          for service in $(gcloud run services list --project "$PROJECT_ID" --region europe-west1 --format='value(metadata.name)'); do
+            echo "Revision scaling for $service"
+            gcloud run revisions list --service "$service" --project "$PROJECT_ID" --region europe-west1 --format=json |
+              jq 'map(select((.metadata.annotations["autoscaling.knative.dev/minScale"] // "0") != "0") |
+                {name:.metadata.name,min:.metadata.annotations["autoscaling.knative.dev/minScale"]})'
+          done
+          gcloud run worker-pools list --project "$PROJECT_ID" --region europe-west1 --format=json |
+            jq 'map({name,scaling})'
