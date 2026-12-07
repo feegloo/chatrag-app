@@ -1,4 +1,4 @@
-name: Inspect ChatRAG Hosting domain
+name: Verify ChatRAG Hosting cutover
 
 on:
   push:
@@ -16,7 +16,15 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Read Firebase custom domain status
+      - name: Verify published DNS
+        run: |
+          for ns in ns51.domaincontrol.com ns52.domaincontrol.com; do
+            for record in chatrag.app _acme-challenge.chatrag.app _acme-challenge.www.chatrag.app; do
+              printf '%s %s\n' "$ns" "$record"
+              dig @"$ns" "$record" TXT +short +time=3 +tries=1
+            done
+          done
+      - name: Read Firebase custom domain and test TLS
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
         run: |
@@ -25,4 +33,6 @@ jobs:
             curl -fsS -H "Authorization: Bearer $(gcloud auth print-access-token)" \
               "https://firebasehosting.googleapis.com/v1beta1/projects/$PROJECT_ID/sites/$PROJECT_ID/customDomains/$domain" |
               jq '{name,hostState,ownershipState,issues,requiredDnsUpdates,cert}'
+            curl -sS --max-time 10 --resolve "$domain:443:199.36.158.100" -o /dev/null \
+              -w "$domain TLS verify=%{ssl_verify_result} HTTP=%{http_code}\n" "https://$domain/" || true
           done
