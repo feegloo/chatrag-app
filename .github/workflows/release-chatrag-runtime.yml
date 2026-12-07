@@ -1,0 +1,61 @@
+name: Release verified ChatRAG runtime
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/release-chatrag-runtime.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Require successful staging checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47907321737" --jq .conclusion | grep -Fx success
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47907616216" --jq .conclusion | grep -Fx success
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Roll out the exact tested image
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          region=europe-west1
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:a46185ae25f819609b8a63af3cea9456e8785da2"
+          indexing_job="projects/$PROJECT_ID/locations/$region/jobs/chatrag-index-on-demand"
+          old_revision="$(gcloud run services describe chatrag --project "$PROJECT_ID" --region "$region" \
+            --format=json | jq -er '.status.traffic[] | select(.percent == 100) | .revisionName')"
+          gcloud run deploy chatrag --project "$PROJECT_ID" --region "$region" \
+            --image "$image" --no-traffic --tag pgvector-candidate \
+            --update-env-vars "CHROMA_MODE=postgres,WORKER_MODE=cloud_run,INDEXING_RUN_JOB=$indexing_job" --quiet
+
+          metadata="$(gcloud run services describe chatrag --project "$PROJECT_ID" --region "$region" --format=json)"
+          candidate="$(jq -er '.status.traffic[] | select(.tag == "pgvector-candidate") | .revisionName' <<<"$metadata")"
+          candidate_url="$(jq -er '.status.traffic[] | select(.tag == "pgvector-candidate") | .url' <<<"$metadata")"
+          curl -fsS --max-time 60 "$candidate_url/health" | jq -e '.ok == true'
+          curl -fsS --max-time 30 "$candidate_url/api/conversations/7oGhclnz27qE0gwf" |
+            jq -e '.conversationId == "7oGhclnz27qE0gwf" and (.status | type == "string")'
+
+          if gcloud run services update-traffic chatrag --project "$PROJECT_ID" --region "$region" \
+              --to-revisions "$candidate=100" --quiet &&
+              curl -fsS --max-time 30 --retry 4 --retry-all-errors --retry-delay 4 https://chatrag.app/api/health |
+                jq -e '.ok == true'; then
+            echo "Production is serving the tested revision."
+          else
+            gcloud run services update-traffic chatrag --project "$PROJECT_ID" --region "$region" \
+              --to-revisions "$old_revision=100" --quiet
+            exit 1
+          fi
