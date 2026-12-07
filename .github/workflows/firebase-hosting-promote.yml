@@ -1,0 +1,26 @@
+name: Promote verified ChatRAG preview
+
+on:
+  push:
+    branches: [chatrag-hosting-promote]
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: google-github-actions/auth@v2
+        with:
+          create_credentials_file: true
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - name: Promote the verified Hosting version
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          npx --yes firebase-tools@15.38.1 hosting:clone "$PROJECT_ID:@8be82f8cb229c2e8" "$PROJECT_ID:live" --project "$PROJECT_ID" --non-interactive
