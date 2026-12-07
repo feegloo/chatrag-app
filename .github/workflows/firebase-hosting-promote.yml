@@ -1,4 +1,4 @@
-name: Verify ChatRAG production cutover
+name: Promote ChatRAG API routing
 
 on:
   push:
@@ -8,21 +8,22 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  promote:
     runs-on: ubuntu-latest
     steps:
-      - name: Compare authoritative DNS and public content
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: google-github-actions/auth@v2
+        with:
+          create_credentials_file: true
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - name: Promote the verified Hosting version
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
         run: |
-          set -o pipefail
-          expected_asset="$(curl -fsS --max-time 10 https://chatbotqa-app.web.app/ | grep -oE '/assets/index-[a-zA-Z0-9_-]+\.js' | head -1)"
-          echo "Firebase entry bundle: $expected_asset"
-          for ns in ns51.domaincontrol.com ns52.domaincontrol.com 8.8.8.8 1.1.1.1; do
-            echo "DNS via $ns"
-            dig @"$ns" chatrag.app A +short +time=3 +tries=1
-            dig @"$ns" www.chatrag.app CNAME +short +time=3 +tries=1
-          done
-          for path in / /c/7oGhclnz27qE0gwf; do
-            curl -fsS --max-time 10 "https://chatrag.app$path" | grep -oF "$expected_asset"
-          done
-          curl -fsSL --max-time 10 https://www.chatrag.app/ | grep -oF "$expected_asset"
-          curl -fsS --max-time 15 https://chatrag-533524623308.europe-west1.run.app/health
+          npx --yes firebase-tools@15.38.1 hosting:clone "$PROJECT_ID@264af7ead7eea4aa" "$PROJECT_ID:live" --project "$PROJECT_ID" --non-interactive
+      - name: Verify the production API route
+        run: |
+          curl -fsS --max-time 20 --retry 5 --retry-all-errors --retry-delay 4 https://chatrag.app/api/health | jq -e '.ok == true'
