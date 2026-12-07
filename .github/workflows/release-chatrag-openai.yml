@@ -15,7 +15,7 @@ concurrency:
 
 env:
   REGION: europe-west1
-  CANDIDATE: 491b8a80807539ea7f677e6479e6eb8bd7c96824
+  CANDIDATE: f750f3619909e4eb4c771531249cc21857468806
   EXPECTED_MAIN: 9f2c4f8b1148d38c3efd6890a82a56c3f5e27667
   INDEXING_JOB: chatrag-index-on-demand
 
@@ -73,7 +73,7 @@ jobs:
           from shared.rag import get_llm
 
           settings = get_settings()
-          assert settings.openai_chat_model == "gpt-6.2-astra"
+          assert settings.openai_chat_model == "gpt-6.2-sol"
           assert settings.openai_image_model == "gpt-image-2.6-sunburst"
           prompt = "Reply with only the word ready."
           pieces = list(get_llm().stream(prompt))
@@ -87,7 +87,7 @@ jobs:
               max_completion_tokens=120,
           )
           assert "ready" in text.lower()
-          print("GPT-6.2 Astra streaming and direct calls passed.", flush=True)
+          print("GPT-6.2 Sol streaming and direct calls passed.", flush=True)
 
           def check_image(directory, prompt, references=None):
               events = list(generate_image_streaming(
