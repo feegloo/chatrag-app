@@ -25,7 +25,7 @@ export const config = {
   chromaTenant: process.env.CHROMA_TENANT || '',
   chromaDatabase: process.env.CHROMA_DATABASE || '',
   openAiApiKey: process.env.OPENAI_API_KEY || '',
-  openAiChatModel: process.env.OPENAI_CHAT_MODEL || 'gpt-5.4-mini',
+  openAiChatModel: process.env.OPENAI_CHAT_MODEL || 'gpt-6.2-sol',
   openAiEmbeddingModel: process.env.OPENAI_EMBEDDING_MODEL || 'text-embedding-3-small',
   // LLM provider: 'openai' (default, cloud) or 'ollama' (local, free, no API key)
   llmProvider: (process.env.LLM_PROVIDER || 'openai') as 'openai' | 'ollama',

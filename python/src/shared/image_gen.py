@@ -873,7 +873,7 @@ def build_image_prompt(
     )
 
     system = (
-        "You are an expert prompt engineer for gpt-image-2, an AI image generation model. "
+        f"You are an expert prompt engineer for {settings.openai_image_model}. "
         "Given the user's request, document sources, conversation history, and the CREATIVE DIRECTION, produce:\n\n"
         "─────────────────────────────────────────────\n"
         "OUTPUT 1 — IMAGE PROMPT  (max 200 words)\n"
