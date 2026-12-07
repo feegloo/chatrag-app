@@ -1,0 +1,38 @@
+name: Inspect the original Lalka indexing logs
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/inspect-lalka-original-logs.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+          create_credentials_file: true
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read only Cloud Run logs for the affected conversation
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          filter='(resource.type="cloud_run_revision" OR resource.type="cloud_run_job") AND SEARCH("7oGhclnz27qE0gwf")'
+          gcloud logging read "$filter" --project "$PROJECT_ID" --freshness 30d --limit 240 --format=json > "$RUNNER_TEMP/lalka-log.json"
+          jq 'group_by(.resource.labels.revision_name // .resource.labels.job_name // "-") | map({
+            resource: (.[0].resource.labels.revision_name // .[0].resource.labels.job_name),
+            count: length,
+            oldest: (map(.timestamp) | min),
+            newest: (map(.timestamp) | max),
+            severities: (group_by(.severity // "DEFAULT") | map({severity: (.[0].severity // "DEFAULT"), count: length}))
+          })' "$RUNNER_TEMP/lalka-log.json"
+          jq -r '.[] | select(
+            ((.severity // "") | test("ERROR|CRITICAL|WARNING|ALERT|EMERGENCY")) or
+            ((.jsonPayload.message // .textPayload // "") | test("terminated|timed out|memory limit|out of memory|indexing completed|exited|failed"; "i"))
+          ) | [.timestamp, (.resource.labels.revision_name // .resource.labels.job_name), .severity,
+               ((.jsonPayload.message // .textPayload // "") | if type == "string" then .[:300] else "" end)] | @tsv'           "$RUNNER_TEMP/lalka-log.json"
