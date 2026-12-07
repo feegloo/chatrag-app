@@ -34,6 +34,21 @@ jobs:
             --cache-from type=gha \
             --cache-to type=gha,mode=max \
             --tag "gcr.io/$PROJECT_ID/chatrag-cost-stage:$GITHUB_SHA" .
+      - name: Verify container startup
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$GITHUB_SHA"
+          docker pull "$image"
+          docker run -d --name chatrag-candidate -p 127.0.0.1:8080:8080 \
+            -e CHROMA_MODE=postgres -e WORKER_MODE=cloud_run -e OTEL_SDK_DISABLED=true "$image"
+          trap 'docker logs --tail 80 chatrag-candidate; docker rm -f chatrag-candidate' EXIT
+          for attempt in $(seq 1 36); do
+            if curl -fsS --max-time 2 http://127.0.0.1:8080/health; then exit 0; fi
+            if [[ "$(docker inspect -f '{{.State.Running}}' chatrag-candidate)" != true ]]; then exit 1; fi
+            sleep 2
+          done
+          exit 1
       - name: Apply the additive vector schema
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
@@ -100,7 +115,17 @@ jobs:
             --project "$PROJECT_ID" --region europe-west1 --image "$image" \
             --network default --subnet default --vpc-egress private-ranges-only \
             --memory 1Gi --cpu 2 --timeout 1800 --min 0 --max 1 \
+            --startup-probe tcpSocket.port=8080,initialDelaySeconds=10,periodSeconds=10,timeoutSeconds=5,failureThreshold=10 \
             --no-allow-unauthenticated --env-vars-file "$RUNNER_TEMP/backend-env.json" --quiet
           url="$(gcloud run services describe chatrag-cost-stage \
             --project "$PROJECT_ID" --region europe-west1 --format='value(status.url)')"
-          curl -fsS --max-time 60 -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$url/health"
+          curl -fsS --max-time 60 -H "Authorization: Bearer $(gcloud auth print-identity-token --audiences="$url")" "$url/health"
+
+      - name: Inspect failed staging revision
+        if: failure()
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="chatrag-cost-stage"' \
+            --project "$PROJECT_ID" --freshness 8h --limit 35 \
+            --format 'value(textPayload)' || true
