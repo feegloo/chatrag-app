@@ -1,4 +1,4 @@
-name: Promote verified ChatRAG preview
+name: Inspect ChatRAG Hosting domain
 
 on:
   push:
@@ -8,19 +8,21 @@ permissions:
   contents: read
 
 jobs:
-  promote:
+  inspect:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
       - uses: google-github-actions/auth@v2
         with:
-          create_credentials_file: true
           credentials_json: ${{ secrets.GCP_SA_KEY }}
-      - name: Promote the verified Hosting version
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read Firebase custom domain status
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
         run: |
-          npx --yes firebase-tools@15.38.1 hosting:clone "$PROJECT_ID@8be82f8cb229c2e8" "$PROJECT_ID:live" --project "$PROJECT_ID" --non-interactive
+          set -o pipefail
+          for domain in chatrag.app www.chatrag.app; do
+            curl -fsS -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+              "https://firebasehosting.googleapis.com/v1beta1/projects/$PROJECT_ID/sites/$PROJECT_ID/customDomains/$domain" |
+              jq '{name,hostState,ownershipState,issues,requiredDnsUpdates,cert}'
+          done
