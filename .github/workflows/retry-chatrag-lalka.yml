@@ -1,0 +1,113 @@
+name: Retry the stalled Lalka PDF
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/retry-chatrag-lalka.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Retry indexing from the existing stored PDF
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          project = os.environ["PROJECT_ID"]
+          env_file = Path(os.environ["RUNNER_TEMP"]) / "retry-env.json"
+          env_file.write_text(json.dumps({
+              "DATABASE_URL": os.environ["DATABASE_URL"],
+              "GCS_BUCKET": os.environ.get("GCS_BUCKET") or f"chatrag-storage-{project}",
+              "INDEXING_RUN_JOB": f"projects/{project}/locations/europe-west1/jobs/chatrag-index-on-demand",
+          }))
+          PY
+          script="$(cat <<'JS'
+          import { pool, query } from './dist/db.js'
+          import { publishIndexingJob } from './dist/indexing-jobs.js'
+          const id = '7oGhclnz27qE0gwf'
+          try {
+            const { rows: files } = await query(
+              'SELECT storage_key, stored_name, original_name FROM uploaded_files WHERE conversation_id = $1',
+              [id],
+            )
+            if (files.length !== 1 || !files[0].storage_key || !/\.pdf$/i.test(files[0].original_name)) {
+              throw new Error('Expected the single stored PDF to be available')
+            }
+            const { rows } = await query(
+              `UPDATE conversations
+               SET status = 'processing', error_message = NULL, updated_at = NOW()
+               WHERE id = $1 AND (status = 'failed' OR
+                 (status = 'processing' AND updated_at < NOW() - INTERVAL '45 minutes'))
+               RETURNING vector_collection_name, storage_namespace`,
+              [id],
+            )
+            if (rows.length === 0) {
+              const {rows: current} = await query('SELECT status FROM conversations WHERE id = $1', [id])
+              if (!['processing', 'ready'].includes(current[0]?.status)) {
+                throw new Error('The target conversation is unavailable')
+              }
+              console.log('The PDF already has an active retry or is ready.')
+            } else {
+              try {
+                const file = files[0]
+                await publishIndexingJob({
+                  conversationId: id,
+                  collectionName: rows[0].vector_collection_name,
+                  storageNamespace: rows[0].storage_namespace,
+                  filePaths: [`gs://${process.env.GCS_BUCKET}/${file.storage_key}`],
+                  metadata: {
+                    uploadedFileNames: [file.original_name],
+                    storedToOriginal: {[file.stored_name]: file.original_name},
+                    userLanguage: 'pl',
+                  },
+                })
+                console.log('Queued this PDF using its original stored object.')
+              } catch (error) {
+                await query("UPDATE conversations SET status = 'failed', error_message = 'Could not start indexing' WHERE id = $1", [id])
+                throw error
+              }
+            }
+          } finally {
+            await pool.end()
+          }
+          JS
+          )"
+          gcloud run jobs deploy chatrag-retry-lalka --project "$PROJECT_ID" --region europe-west1 \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:a46185ae25f819609b8a63af3cea9456e8785da2" \
+            --network default --subnet default --vpc-egress private-ranges-only \
+            --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 2m --command node \
+            --args "^@^--input-type=module@--eval@$script" \
+            --env-vars-file "$RUNNER_TEMP/retry-env.json" --quiet
+          gcloud run jobs execute chatrag-retry-lalka --project "$PROJECT_ID" --region europe-west1 --wait
+      - name: Verify that indexing finishes
+        run: |
+          for attempt in $(seq 1 85); do
+            data="$(curl -fsS --max-time 10 https://chatrag.app/api/conversations/7oGhclnz27qE0gwf || true)"
+            status="$(jq -r '.status // empty' <<<"$data")"
+            if [[ "$status" == ready ]]; then
+              echo "The original conversation is ready."
+              exit 0
+            fi
+            if [[ "$status" == failed ]]; then
+              jq -r '.errorMessage // "Indexing failed"' <<<"$data"
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "The document is still processing after the verification deadline."
+          exit 1
