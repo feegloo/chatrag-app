@@ -1,0 +1,31 @@
+name: Inspect ChatRAG idle timer
+
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/inspect-idle-timer.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read the activity timestamp and active job count
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+        run: |
+          bucket="${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}"
+          date -u '+Now %Y-%m-%dT%H:%M:%SZ'
+          gcloud storage cat "gs://$bucket/lifecycle/activity.json" |
+            jq '{lastActiveAt: (.lastActiveAt / 1000 | floor | todate), activeLeases: ([.leases[]? | select(. > now * 1000)] | length), stopInProgress: (.stopLockUntil > now * 1000)}'
+          gcloud run jobs executions list --job=chatrag-index-on-demand --region=europe-west1 --project="$PROJECT_ID" --limit=4 --format=json |
+            jq 'map({started: .status.startTime, finished: .status.completionTime})'
