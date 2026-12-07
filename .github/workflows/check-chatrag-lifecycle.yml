@@ -53,19 +53,21 @@ jobs:
             body: JSON.stringify({ permissions: ['cloudsql.instances.get', 'cloudsql.instances.update', 'run.executions.list'] }),
           })
           const result = await check.json()
-          const required = ['cloudsql.instances.get', 'cloudsql.instances.update', 'run.executions.list']
-          if (!check.ok || !required.every(permission => result.permissions?.includes(permission))) {
-            throw new Error('The runtime lacks required lifecycle permissions')
-          }
-          console.log('Runtime lifecycle permissions verified')
           const instance = await fetch(`https://sqladmin.googleapis.com/sql/v1beta4/projects/${project}/instances/chatrag-db-instance`, {headers})
-          if (!instance.ok) throw new Error(`The runtime cannot read the SQL instance (${instance.status})`)
-          const status = await instance.json()
-          console.log('SQL:', status.state, status.settings.activationPolicy)
+          if (!instance.ok) process.exit(11)
+          if (!check.ok || !result.permissions?.includes('cloudsql.instances.update')) process.exit(12)
+          const executions = await fetch(`https://run.googleapis.com/v2/projects/${project}/locations/europe-west1/jobs/chatrag-index-on-demand/executions?pageSize=1`, { headers })
+          if (!executions.ok) process.exit(13)
+          console.log('Runtime lifecycle permissions verified')
           JS
           )"
           gcloud run jobs deploy chatrag-lifecycle-probe --project "$PROJECT_ID" --region europe-west1 \
             --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:a46185ae25f819609b8a63af3cea9456e8785da2" \
             --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 60s \
             --command node --args "^@^--input-type=module@--eval@$script" --quiet
-          gcloud run jobs execute chatrag-lifecycle-probe --project "$PROJECT_ID" --region europe-west1 --wait
+          if ! gcloud run jobs execute chatrag-lifecycle-probe --project "$PROJECT_ID" --region europe-west1 --wait; then
+            execution="$(gcloud run jobs describe chatrag-lifecycle-probe --project "$PROJECT_ID" --region europe-west1 --format='value(status.latestCreatedExecution.name)')"
+            gcloud run jobs executions tasks list --execution "$execution" --project "$PROJECT_ID" --region europe-west1 --format=json |
+              jq 'map({exitCode:.status.lastAttemptResult.exitCode, conditions:.status.conditions})'
+            exit 1
+          fi
