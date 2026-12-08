@@ -266,23 +266,8 @@ export async function lifecycleMiddleware(ctx: Context, next: Next) {
     }
     return
   }
-  if (
-    !ctx.path.startsWith('/api/') ||
-    ctx.method === 'OPTIONS' ||
-    ctx.path === '/api/health' ||
-    ctx.path === '/api/events' ||
-    ctx.path.endsWith('/events')
-  ) return next()
-
-  const finish = await beginBackendActivity()
-  if (!finish) {
-    ctx.status = 503
-    ctx.body = { error: 'Backend services are changing state. Please retry.' }
-    return
-  }
-  try {
-    await next()
-  } finally {
-    await finish().catch((error) => console.warn('[lifecycle] Could not release request lease', error))
-  }
+  // Ordinary API routes must not perform remote activity bookkeeping.
+  // The frontend signals activity separately; long inline indexing retains
+  // its explicit lease, and Cloud Run indexing jobs are checked before sleep.
+  return next()
 }

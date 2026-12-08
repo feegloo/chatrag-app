@@ -8,6 +8,8 @@ const startTimeoutMs = 15 * 60 * 1000
 export const initializingBackend = ref(false)
 let readyAt = 0
 let pending: Promise<void> | undefined
+let lastActivitySignalAt = 0
+let activitySignal: Promise<void> | undefined
 
 async function pollReadiness() {
   const deadline = Date.now() + startTimeoutMs
@@ -22,6 +24,7 @@ async function pollReadiness() {
         const status = (await response.json()) as { ready?: boolean }
         if (status.ready) {
           readyAt = Date.now()
+          lastActivitySignalAt = readyAt
           return
         }
       }
@@ -42,4 +45,46 @@ export function waitForBackend(): Promise<void> {
     pending = undefined
   })
   return pending
+}
+
+// Activity uses a separate, coalesced request. Normal API responses never
+// wait for this bookkeeping, and an idle page does not send heartbeats.
+function sendActivitySignal(): Promise<void> {
+  if (activitySignal) return activitySignal
+  lastActivitySignalAt = Date.now()
+  activitySignal = fetch(`${apiBase}/lifecycle/wake`, {
+    method: 'POST',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(20_000),
+  }).then(async (response) => {
+    if (!response.ok) throw new Error('Activity signal failed')
+    const status = (await response.json()) as { ready?: boolean }
+    if (status.ready) readyAt = Date.now()
+    else readyAt = 0
+  }).catch(() => {
+    lastActivitySignalAt = 0
+  }).finally(() => { activitySignal = undefined })
+  return activitySignal
+}
+
+export function installBackendActivitySignals(): () => void {
+  if (!backendLifecycleEnabled) return () => {}
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const onActivity = () => {
+    if (pending || timer || document.visibilityState === 'hidden') return
+    const delay = Math.max(0, lastActivitySignalAt + 60_000 - Date.now())
+    timer = setTimeout(() => {
+      timer = undefined
+      if (!pending) void sendActivitySignal()
+    }, delay)
+  }
+  window.addEventListener('pointerdown', onActivity, { passive: true })
+  window.addEventListener('keydown', onActivity, { passive: true })
+  window.addEventListener('scroll', onActivity, { passive: true, capture: true })
+  return () => {
+    if (timer) clearTimeout(timer)
+    window.removeEventListener('pointerdown', onActivity)
+    window.removeEventListener('keydown', onActivity)
+    window.removeEventListener('scroll', onActivity, true)
+  }
 }

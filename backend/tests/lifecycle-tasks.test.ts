@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const data = vi.hoisted(() => ({
+  storageCalls: 0,
   state: { lastActiveAt: 0, stopLock: null as string | null, stopLockUntil: 0, leases: {} },
 }))
 vi.mock('../src/db.js', () => ({ query: vi.fn() }))
@@ -10,6 +11,7 @@ vi.mock('@google-cloud/storage', () => ({ Storage: class {
     getProjectId: async () => 'test-project',
   }
   bucket() {
+    data.storageCalls++
     return { file: () => ({
       getMetadata: async () => [{ generation: '1' }],
       download: async () => [Buffer.from(JSON.stringify(data.state))],
@@ -34,6 +36,7 @@ beforeEach(() => {
   vi.stubEnv('LIFECYCLE_TASKS_QUEUE', 'projects/test-project/locations/europe-west1/queues/idle')
   vi.stubEnv('LIFECYCLE_TASKS_TARGET', 'https://controller.test/api/lifecycle/idle')
   vi.stubEnv('INDEXING_RUN_JOB', '')
+  data.storageCalls = 0
   data.state = { lastActiveAt: Date.now(), stopLock: null, stopLockUntil: 0, leases: {} }
 })
 afterEach(() => {
@@ -43,6 +46,21 @@ afterEach(() => {
 })
 
 describe('event-driven database lifecycle', () => {
+  it('does not contact Cloud Storage for ordinary API requests', async () => {
+    vi.stubEnv('LIFECYCLE_CONTROLLER', 'false')
+    const request = vi.fn()
+    vi.stubGlobal('fetch', request)
+    const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+    const next = vi.fn(async () => {})
+    for (const [method, path] of [['GET', '/api/conversations/example'], ['POST', '/api/conversations/batch'], ['POST', '/api/ask']]) {
+      const ctx = { ...context(path), method }
+      await lifecycleMiddleware(ctx as never, next)
+    }
+    expect(next).toHaveBeenCalledTimes(3)
+    expect(data.storageCalls).toBe(0)
+    expect(request).not.toHaveBeenCalled()
+  })
+
   it('schedules one delayed check across repeated readiness polls', async () => {
     const request = vi.fn(async (url: string) => {
       if (url.includes('cloudtasks')) return new Response('{}')

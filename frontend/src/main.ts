@@ -13,10 +13,11 @@ import { initTokensCache, saveConversationToken } from './api'
 import { initFingerprintCache } from './utils/fingerprint'
 import { initHomeLang } from './i18n/homeLocale'
 import { decodeConversationTokens, CONVERSATIONS_PARAM } from './utils/conversationLink'
-import { waitForBackend } from './backendLifecycle'
+import { waitForBackend, installBackendActivitySignals } from './backendLifecycle'
 
 const app = createApp(App)
 void waitForBackend().catch(() => {})
+installBackendActivitySignals()
 
 // After a new deployment, hashed chunk filenames change. If the browser has a
 // stale main bundle that references old chunk URLs, dynamic imports will fail
