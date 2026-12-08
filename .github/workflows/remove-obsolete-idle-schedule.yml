@@ -9,13 +9,13 @@ permissions:
 jobs:
   cleanup:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 110
     steps:
       - name: Require successful natural idle verification
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for ((attempt=0;attempt<80;attempt++)); do
+          for ((attempt=0;attempt<400;attempt++)); do
             result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48056240788" --jq '[.status,.conclusion] | join(" ")')"
             case "$result" in
               "completed success") exit 0 ;;
