@@ -1,0 +1,150 @@
+name: Repair PDF spacing and existing Lalka sources
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/release-pdf-spacing.yml']
+permissions:
+  contents: write
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+env:
+  CANDIDATE: df0b40e9fa35f8daeac00ff79694db11930f4fd4
+  EXPECTED_MAIN: 6eb6d040ce129e1562c7279df724a7b974163bd1
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and verify extraction code
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE"
+          gcloud auth configure-docker gcr.io --quiet
+          docker buildx build --push --cache-from type=gha --cache-to type=gha,mode=max --tag "$image" .
+      - name: Deploy the tested extraction image
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_MAIN" ]]
+          args=(--project "$PROJECT_ID" --region europe-west1 --quiet)
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE"
+          old="$(gcloud run services describe chatrag "${args[@]}" --format=json | jq -er '.status.traffic[] | select(.percent==100) | .revisionName')"
+          gcloud run deploy chatrag "${args[@]}" --image "$image" --no-traffic --tag pdf-spacing-check
+          metadata="$(gcloud run services describe chatrag "${args[@]}" --format=json)"
+          url="$(jq -er '.status.traffic[] | select(.tag=="pdf-spacing-check") | .url' <<<"$metadata")"
+          revision="$(jq -er '.status.traffic[] | select(.tag=="pdf-spacing-check") | .revisionName' <<<"$metadata")"
+          curl -fsS --max-time 60 "$url/health" | jq -e '.ok==true'
+          gcloud run jobs update chatrag-index-on-demand "${args[@]}" --image "$image"
+          if gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$revision=100" &&
+              curl -fsS --max-time 30 --retry 3 --retry-all-errors https://chatrag.app/api/health | jq -e '.ok==true'; then
+            gcloud run services update-traffic chatrag "${args[@]}" --to-latest --remove-tags pdf-spacing-check
+          else
+            gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$old=100"
+            exit 1
+          fi
+      - name: Repair stored citations only when they match the original PDF exactly
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+        run: |
+          umask 077
+          python3 - <<'PYENV'
+          import os,json
+          project=os.environ['PROJECT_ID']
+          values={key:os.environ[key] for key in ['DATABASE_URL']}
+          values.update(GCS_BUCKET=os.environ.get('GCS_BUCKET') or f'chatrag-storage-{project}',PYTHONPATH='/app/python/src',REPAIR_ID=os.environ['GITHUB_RUN_ID'])
+          json.dump(values,open(os.environ['RUNNER_TEMP']+'/repair-env.json','w'))
+          PYENV
+          script="$(cat <<'PY'
+          import json,os,unicodedata
+          import fitz,psycopg2
+          from psycopg2.extras import Json
+          from google.cloud import storage
+          from shared.pdf_text import normalize_pdf_text,extract_native_pdf_page
+          from shared.extractors import _reflow_pdf_text
+
+          client=storage.Client()
+          bucket=client.bucket(os.environ['GCS_BUCKET'])
+          conversation='7oGhclnz27qE0gwf'
+          connection=psycopg2.connect(os.environ['DATABASE_URL'],connect_timeout=20)
+          stats={'checked':0,'exact':0,'fallback':0,'messagesUpdated':0}
+          with connection:
+            with connection.cursor() as cursor:
+              cursor.execute('SELECT stored_name,original_name,storage_key FROM uploaded_files WHERE conversation_id=%s',[conversation])
+              files=cursor.fetchall()
+              if len(files)!=1 or not files[0][0].lower().endswith('.pdf'): raise RuntimeError('Expected the original single PDF')
+              stored,original,key=files[0]
+              pdf=fitz.open(stream=bucket.blob(key).download_as_bytes(),filetype='pdf')
+              cursor.execute('SELECT id,citations_json FROM conversation_messages WHERE conversation_id=%s AND citations_json IS NOT NULL',[conversation])
+              messages=cursor.fetchall()
+              backup={'conversation':conversation,'messages':messages}
+              backup_key='lifecycle/repairs/lalka-citations-'+os.environ['REPAIR_ID']+'.json'
+              bucket.blob(backup_key).upload_from_string(json.dumps(backup,ensure_ascii=False),content_type='application/json')
+              pages={}
+              def canonical(text):
+                chars=[];offsets=[]
+                for index,char in enumerate(text):
+                  for c in unicodedata.normalize('NFKC',char).lower():
+                    if c.isalnum(): chars.append(c);offsets.append(index)
+                return ''.join(chars),offsets
+              def repair(value):
+                if isinstance(value,list): return [repair(item) for item in value]
+                if not isinstance(value,dict): return value
+                result={name:repair(item) for name,item in value.items()}
+                if result.get('fileName') not in {stored,original} or not isinstance(result.get('text'),str): return result
+                number=result.get('page')
+                if not isinstance(number,int) or not 1<=number<=len(pdf): return result
+                stats['checked']+=1
+                if number not in pages:
+                  text=_reflow_pdf_text(extract_native_pdf_page(pdf[number-1]))
+                  pages[number]=(text,*canonical(text))
+                text,flat,offsets=pages[number]
+                query,_=canonical(normalize_pdf_text(result['text']))
+                start=flat.find(query)
+                if len(query)>=30 and start>=0 and flat.find(query,start+1)<0:
+                  begin=offsets[start];end=offsets[start+len(query)-1]+1
+                  # Preserve any final punctuation belonging to the source.
+                  while end<len(text) and text[end] in '.,;:!?…': end+=1
+                  result['text']=text[begin:end]
+                  stats['exact']+=1
+                else:
+                  result['text']=normalize_pdf_text(result['text'])
+                  stats['fallback']+=1
+                return result
+              for message_id,old in messages:
+                new=repair(old)
+                if new!=old:
+                  cursor.execute('UPDATE conversation_messages SET citations_json=%s WHERE id=%s AND citations_json=%s',[Json(new),message_id,Json(old)])
+                  if cursor.rowcount!=1: raise RuntimeError('Citation changed concurrently, retry the repair')
+                  stats['messagesUpdated']+=1
+              if stats['exact']<3: raise RuntimeError('Expected the verified Lalka source matches')
+          connection.close()
+          stats['backupKey']=backup_key
+          bucket.blob('lifecycle/pdf-source-repair.json').upload_from_string(json.dumps(stats),content_type='application/json')
+          PY
+          )"
+          gcloud run jobs deploy chatrag-repair-pdf-citations --project "$PROJECT_ID" --region europe-west1 \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE" --network default --subnet default --vpc-egress private-ranges-only \
+            --memory 1Gi --cpu 1 --max-retries 0 --task-timeout 4m \
+            --env-vars-file "$RUNNER_TEMP/repair-env.json" --command /app/python/.venv/bin/python --args "^~^-c~$script" --quiet
+          gcloud run jobs execute chatrag-repair-pdf-citations --project "$PROJECT_ID" --region europe-west1 --wait
+          gcloud storage cat "gs://${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}/lifecycle/pdf-source-repair.json" | jq -e '.exact>=3'
+      - name: Persist the deployed extraction fix on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_MAIN" ]]
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$CANDIDATE" --jq .object.sha
