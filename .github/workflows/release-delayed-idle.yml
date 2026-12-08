@@ -1,0 +1,198 @@
+name: Release verified delayed idle checks
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/release-delayed-idle.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+env:
+  CANDIDATE: 6eb6d040ce129e1562c7279df724a7b974163bd1
+  EXPECTED_MAIN: 27f2ed354535ed61b829795f393e216dd99e0404
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the tested extraction and lifecycle code
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud auth configure-docker gcr.io --quiet
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE"
+          docker buildx build --push --cache-from type=gha --cache-to type=gha,mode=max --tag "$image" .
+      - name: Require a running idle queue
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud storage cat "gs://chatrag-storage-$PROJECT_ID/lifecycle/queue-provision.json" | jq -e '.state == "RUNNING" and (.error == null)'
+      - name: Stage the controller against isolated activity state
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          region=europe-west1
+          controller="$(gcloud run services describe chatrag-lifecycle --project "$PROJECT_ID" --region "$region" --format='value(status.url)')"
+          stage="https://idle-task-check---${controller#https://}"
+          queue="projects/$PROJECT_ID/locations/$region/queues/chatrag-idle"
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE"
+          state_path="lifecycle/task-test-$GITHUB_RUN_ID.json"
+          gcloud run deploy chatrag-lifecycle --project "$PROJECT_ID" --region "$region" --image "$image" \
+            --no-traffic --tag idle-task-check \
+            --update-env-vars "LIFECYCLE_SQL_INSTANCE=chatrag-probe-nonexistent,LIFECYCLE_STATE_PATH=$state_path,LIFECYCLE_TASKS_QUEUE=$queue,LIFECYCLE_TASKS_TARGET=$stage/api/lifecycle/idle" --quiet
+          code="$(curl -sS --max-time 60 -o /dev/null -w '%{http_code}' -X POST "$stage/api/lifecycle/wake")"
+          [[ "$code" == 500 ]]
+          export PROBE_TARGET="$stage/api/lifecycle/idle"
+          export PROBE_ID="$GITHUB_RUN_ID"
+          metadata="$(gcloud run services describe chatrag-lifecycle --project "$PROJECT_ID" --region "$region" --format=json)"
+          secret="$(jq -er '.spec.template.spec.containers[0].env[] | select(.name == "LIFECYCLE_IDLE_TOKEN") | .value' <<<"$metadata")"
+          echo "::add-mask::$secret"
+          export PROBE_SECRET="$secret"
+          umask 077
+          python3 - <<'PY'
+          import os,json
+          keys=('PROBE_TARGET','PROBE_ID','PROBE_SECRET')
+          json.dump({key:os.environ[key] for key in keys},open(os.environ['RUNNER_TEMP']+'/probe-env.json','w'))
+          PY
+          script="$(cat <<'JS'
+          import {Storage} from '@google-cloud/storage'
+          const storage=new Storage()
+          const auth=storage.authClient
+          const project=await auth.getProjectId()
+          const headers={Authorization:`Bearer ${await auth.getAccessToken()}`,'Content-Type':'application/json'}
+          const queue=`projects/${project}/locations/europe-west1/queues/chatrag-idle`
+          const base=`https://cloudtasks.googleapis.com/v2/${queue}/tasks`
+          const taskName=`${queue}/tasks/delivery-probe-${process.env.PROBE_ID}`
+          async function get(url,options={}) {return fetch(url,{headers,...options,signal:AbortSignal.timeout(15000)})}
+          const response=await get(base,{method:'POST',body:JSON.stringify({task:{name:taskName,httpRequest:{httpMethod:'POST',url:process.env.PROBE_TARGET,headers:{Authorization:`Bearer ${process.env.PROBE_SECRET}`}},dispatchDeadline:'60s'}})})
+          if(!response.ok) throw new Error('Task creation failed: '+response.status+' '+await response.text())
+          let delivered=false
+          for(let attempt=0;attempt<60;attempt++) {
+            await new Promise(resolve=>setTimeout(resolve,2000))
+            const status=await get(`https://cloudtasks.googleapis.com/v2/${taskName}`)
+            if(status.status===404) {delivered=true;break}
+            if(!status.ok) throw new Error('Task status failed: '+status.status)
+          }
+          if(!delivered) throw new Error('Cloud Tasks did not deliver the authenticated idle request')
+          // Remove only tasks pointed at the isolated test revision.
+          let pageToken=''
+          do {
+            const list=await get(base+'?pageSize=1000'+(pageToken?'&pageToken='+encodeURIComponent(pageToken):''))
+            if(!list.ok) throw new Error('Task listing failed: '+list.status)
+            const data=await list.json()
+            for(const task of data.tasks??[]) {
+              if(task.httpRequest?.url===process.env.PROBE_TARGET) {
+                const removed=await get('https://cloudtasks.googleapis.com/v2/'+task.name,{method:'DELETE'})
+                if(!removed.ok&&removed.status!==404) throw new Error('Test task cleanup failed')
+              }
+            }
+            pageToken=data.nextPageToken??''
+          } while(pageToken)
+          await storage.bucket(`chatrag-storage-${project}`).file('lifecycle/task-delivery-proof.json').save(JSON.stringify({delivered:true,isolatedState:true,testTasksRemoved:true}))
+          JS
+          )"
+          gcloud run jobs deploy chatrag-lifecycle-configure --project "$PROJECT_ID" --region "$region" \
+            --image "$image" --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 4m \
+            --env-vars-file "$RUNNER_TEMP/probe-env.json" --command node --args "^~^--input-type=module~--eval~$script" --quiet
+          gcloud run jobs execute chatrag-lifecycle-configure --project "$PROJECT_ID" --region "$region" --wait
+          gcloud storage cat "gs://chatrag-storage-$PROJECT_ID/lifecycle/task-delivery-proof.json" | jq -e '.delivered and .testTasksRemoved'
+      - name: Roll out extraction and event-driven idle checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_MAIN" ]]
+          region=europe-west1
+          args=(--project "$PROJECT_ID" --region "$region" --quiet)
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE"
+          queue="projects/$PROJECT_ID/locations/$region/queues/chatrag-idle"
+          controller="$(gcloud run services describe chatrag-lifecycle "${args[@]}" --format='value(status.url)')"
+          old_controller="$(gcloud run services describe chatrag-lifecycle "${args[@]}" --format=json | jq -er '.status.traffic[] | select(.percent==100) | .revisionName')"
+          old_backend="$(gcloud run services describe chatrag "${args[@]}" --format=json | jq -er '.status.traffic[] | select(.percent==100) | .revisionName')"
+          gcloud run deploy chatrag-lifecycle "${args[@]}" --image "$image" --no-traffic --tag events-candidate \
+            --update-env-vars "LIFECYCLE_SQL_INSTANCE=chatrag-db-instance,LIFECYCLE_STATE_PATH=lifecycle/activity.json,LIFECYCLE_TASKS_QUEUE=$queue,LIFECYCLE_TASKS_TARGET=$controller/api/lifecycle/idle"
+          meta="$(gcloud run services describe chatrag-lifecycle "${args[@]}" --format=json)"
+          candidate_url="$(jq -er '.status.traffic[] | select(.tag=="events-candidate") | .url' <<<"$meta")"
+          candidate_revision="$(jq -er '.status.traffic[] | select(.tag=="events-candidate") | .revisionName' <<<"$meta")"
+          ready=false
+          for attempt in $(seq 1 100); do
+            data="$(curl -fsS --max-time 25 -X POST "$candidate_url/api/lifecycle/wake" || true)"
+            if [[ -n "$data" ]] && jq -e '.ready==true' <<<"$data" >/dev/null; then ready=true; break; fi
+            sleep 8
+          done
+          [[ "$ready" == true ]]
+          gcloud run deploy chatrag "${args[@]}" --image "$image" --no-traffic --tag extraction-candidate
+          meta="$(gcloud run services describe chatrag "${args[@]}" --format=json)"
+          backend_url="$(jq -er '.status.traffic[] | select(.tag=="extraction-candidate") | .url' <<<"$meta")"
+          backend_revision="$(jq -er '.status.traffic[] | select(.tag=="extraction-candidate") | .revisionName' <<<"$meta")"
+          curl -fsS --max-time 60 "$backend_url/api/lifecycle/ready" | jq -e '.ready==true'
+          curl -fsS --max-time 30 "$backend_url/api/conversations/7oGhclnz27qE0gwf" | jq -e '.status=="ready"'
+          rollback() {
+            gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$old_backend=100"
+            gcloud run services update-traffic chatrag-lifecycle "${args[@]}" --to-revisions "$old_controller=100"
+          }
+          trap rollback ERR
+          gcloud run jobs update chatrag-index-on-demand "${args[@]}" --image "$image"
+          gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$backend_revision=100"
+          gcloud run services update-traffic chatrag-lifecycle "${args[@]}" --to-revisions "$candidate_revision=100"
+          curl -fsS --max-time 30 -X POST https://chatrag.app/api/lifecycle/wake | jq -e '.ready==true'
+          curl -fsS --max-time 30 https://chatrag.app/api/conversations/7oGhclnz27qE0gwf | jq -e '.status=="ready"'
+          gcloud run services update-traffic chatrag "${args[@]}" --to-latest --remove-tags extraction-candidate
+          gcloud run services update-traffic chatrag-lifecycle "${args[@]}" --to-latest --remove-tags idle-task-check,events-candidate
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_MAIN" ]]
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$CANDIDATE" --jq .object.sha
+          trap - ERR
+      - name: Pause minute polling after verified task delivery and production rollout
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          metadata="$(gcloud run services describe chatrag-lifecycle --project "$PROJECT_ID" --region europe-west1 --format=json)"
+          secret="$(jq -er '.spec.template.spec.containers[0].env[] | select(.name == "LIFECYCLE_IDLE_TOKEN") | .value' <<<"$metadata")"
+          echo "::add-mask::$secret"
+          export CUTOVER_SECRET="$secret"
+          export CUTOVER_TARGET="$(jq -er '.status.url' <<<"$metadata")/api/lifecycle/idle"
+          export CUTOVER_ID="$GITHUB_RUN_ID"
+          umask 077
+          python3 - <<'PYENV'
+          import os,json
+          json.dump({key:os.environ[key] for key in ('CUTOVER_SECRET','CUTOVER_TARGET','CUTOVER_ID')},open(os.environ['RUNNER_TEMP']+'/cutover-env.json','w'))
+          PYENV
+          script="$(cat <<'JS'
+          import {Storage} from '@google-cloud/storage'
+          const storage=new Storage()
+          const auth=storage.authClient
+          const project=await auth.getProjectId()
+          const headers={Authorization:`Bearer ${await auth.getAccessToken()}`}
+          const queue=`projects/${project}/locations/europe-west1/queues/chatrag-idle`
+          const task={name:`${queue}/tasks/cutover-${process.env.CUTOVER_ID}`,scheduleTime:new Date(Date.now()+30*60000).toISOString(),dispatchDeadline:'60s',httpRequest:{httpMethod:'POST',url:process.env.CUTOVER_TARGET,headers:{Authorization:`Bearer ${process.env.CUTOVER_SECRET}`}}}
+          const enqueued=await fetch(`https://cloudtasks.googleapis.com/v2/${queue}/tasks`,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({task})})
+          if(!enqueued.ok&&enqueued.status!==409) throw new Error('Production idle task was not created: '+enqueued.status)
+          const url=`https://cloudscheduler.googleapis.com/v1/projects/${project}/locations/europe-west1/jobs/chatrag-cloudsql-idle`
+          let response=await fetch(url,{headers})
+          if(!response.ok) throw new Error('Could not inspect the old scheduler: '+response.status)
+          let job=await response.json()
+          if(job.state==='ENABLED') {
+            response=await fetch(url+':pause',{method:'POST',headers})
+            if(!response.ok) throw new Error('Could not pause the old scheduler: '+response.status)
+            job=await response.json()
+          }
+          if(job.state!=='PAUSED') throw new Error('Minute polling is not paused')
+          await storage.bucket(`chatrag-storage-${project}`).file('lifecycle/idle-migration.json').save(JSON.stringify({schedulerState:job.state,queue:'chatrag-idle',deliveryVerified:true}))
+          JS
+          )"
+          gcloud run jobs deploy chatrag-lifecycle-configure --project "$PROJECT_ID" --region europe-west1 \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE" --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 2m \
+            --command node --args "^~^--input-type=module~--eval~$script" --env-vars-file "$RUNNER_TEMP/cutover-env.json" --quiet
+          gcloud run jobs execute chatrag-lifecycle-configure --project "$PROJECT_ID" --region europe-west1 --wait
+          gcloud storage cat "gs://chatrag-storage-$PROJECT_ID/lifecycle/idle-migration.json" | jq -e '.schedulerState=="PAUSED" and .deliveryVerified'
