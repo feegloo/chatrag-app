@@ -1,0 +1,67 @@
+name: Prepare ChatRAG delayed idle queue
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/prepare-chatrag-idle-queue.yml']
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Create the idle queue with the existing runtime permissions
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          script="$(cat <<'JS'
+          import { Storage } from '@google-cloud/storage'
+          const storage = new Storage()
+          const auth = storage.authClient
+          const project = await auth.getProjectId()
+          const headers = {Authorization:`Bearer ${await auth.getAccessToken()}`,'Content-Type':'application/json'}
+          async function request(url,method='GET',body) {
+            const response=await fetch(url,{method,headers,body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20000)})
+            const data=await response.json()
+            if(!response.ok) throw new Error(JSON.stringify({http:response.status,error:data.error}))
+            return data
+          }
+          const api='https://serviceusage.googleapis.com/v1'
+          const enabled=await request(`${api}/projects/${project}/services/cloudtasks.googleapis.com`)
+          if(enabled.state!=='ENABLED') {
+            const op=await request(`${api}/projects/${project}/services/cloudtasks.googleapis.com:enable`,'POST',{})
+            for(let attempt=0;attempt<36;attempt++) {
+              const state=await request(`${api}/${op.name}`)
+              if(state.error) throw new Error(JSON.stringify(state.error))
+              if(state.done) break
+              await new Promise(resolve=>setTimeout(resolve,3000))
+              if(attempt===35) throw new Error('API enable did not complete')
+            }
+          }
+          const location=`projects/${project}/locations/europe-west1`
+          const queueName=`${location}/queues/chatrag-idle`
+          const queueUrl=`https://cloudtasks.googleapis.com/v2/${queueName}`
+          let response=await fetch(queueUrl,{headers})
+          if(response.status===404) {
+            await request(`https://cloudtasks.googleapis.com/v2/${location}/queues`,'POST',{queue:{
+              name:queueName,
+              rateLimits:{maxDispatchesPerSecond:1,maxConcurrentDispatches:1},
+              retryConfig:{maxAttempts:20,maxRetryDuration:'86400s',minBackoff:'10s',maxBackoff:'300s',maxDoublings:5}
+            }})
+          } else if(!response.ok) throw new Error('Queue inspection failed: '+response.status)
+          const queue=await request(queueUrl)
+          if(queue.state!=='RUNNING') throw new Error('Queue is not running')
+          const result={queue:queue.name,state:queue.state,retryConfig:queue.retryConfig}
+          await storage.bucket(`chatrag-storage-${project}`).file('lifecycle/queue-provision.json').save(JSON.stringify(result))
+          JS
+          )"
+          gcloud run jobs deploy chatrag-lifecycle-configure --project "$PROJECT_ID" --region europe-west1 \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:a46185ae25f819609b8a63af3cea9456e8785da2" \
+            --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 4m \
+            --command node --args "^~^--input-type=module~--eval~$script" --quiet
+          gcloud run jobs execute chatrag-lifecycle-configure --project "$PROJECT_ID" --region europe-west1 --wait
+          gcloud storage cat "gs://chatrag-storage-$PROJECT_ID/lifecycle/queue-provision.json"
