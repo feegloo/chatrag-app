@@ -70,6 +70,7 @@
       </template>
     </ConversationHeader>
 
+    <ErrorDetail v-if="conversationLoadError" :message="conversationLoadError" />
     <ErrorDetail
       v-if="status.status === 'failed'"
       :message="status.canRetryIndexing ? 'Something went wrong while processing your files.' : 'Something went wrong while processing your files. Please try uploading again.'"
@@ -463,6 +464,7 @@ const processingStepLabel = computed(() =>
 // processing indicators.  Reflects live SSE page-progress updates so users see
 // "Parsed pages: 400 / 650" rather than a static "Processing…" label.
 const processingLoaderLabel = computed(() => {
+  if (!loaded.value) return homeLang.value === 'pl' ? 'Ładowanie' : 'Loading'
   const baseLabel = processingStepLabel.value || 'Processed'
   if (totalPages.value > 0) {
     return `${baseLabel} ${parsedPages.value} / ${totalPages.value} pages`
@@ -480,6 +482,7 @@ const firstAssistantIndex = computed(() =>
   displayedMessages.value.findIndex((m) => m.role === 'assistant'),
 )
 const loaded = ref(false)
+const conversationLoadError = ref('')
 const routerInstance = useRouter()
 const route = useRoute()
 const isEmbed = computed(() => route.query.embed === '1')
@@ -583,7 +586,8 @@ const canReply = computed(
   () => status.value.role === 'owner' || status.value.role === 'editor' || isViewer.value,
 )
 const showCenteredProcessing = computed(
-  () => loaded.value && status.value.status === 'processing' && messages.value.length === 0,
+  () => !conversationLoadError.value && (!loaded.value ||
+    (status.value.status === 'processing' && messages.value.length === 0)),
 )
 // Once the early welcome message arrives we still want to show a live
 // progress indicator until indexing completes.  The centered one disappears
@@ -1265,7 +1269,12 @@ async function openC4Modal() {
 
 onMounted(async () => {
   syncSearchFromRoute()
-  await loadConversation()
+  try {
+    await loadConversation()
+  } catch (error) {
+    conversationLoadError.value = extractError(error).message
+    return
+  }
   loaded.value = true
   roleLoaded.value = true
   await nextTick()
