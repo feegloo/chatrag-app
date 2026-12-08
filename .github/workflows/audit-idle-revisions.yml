@@ -1,0 +1,30 @@
+name: Audit idle Cloud Run configuration
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/audit-idle-revisions.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read revision minimums and repair summary without waking the application
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+        run: |
+          for service in chatrag chatrag-lifecycle; do
+            echo "$service service scaling"
+            gcloud run services describe "$service" --project "$PROJECT_ID" --region europe-west1 --format=json |
+              jq '{name:.metadata.name,serviceScaling:(.metadata.annotations|with_entries(select(.key|test("scaling|minScale|maxScale")))),revisionScaling:(.spec.template.metadata.annotations|with_entries(select(.key|test("cpu-throttling|minScale|maxScale")))),traffic:.status.traffic}'
+            echo "$service tagged or warm revision configuration"
+            gcloud run revisions list --service "$service" --project "$PROJECT_ID" --region europe-west1 --format=json |
+              jq 'map({name:.metadata.name,minimum:(.metadata.annotations["autoscaling.knative.dev/minScale"]//"0"),cpuThrottling:.metadata.annotations["run.googleapis.com/cpu-throttling"]}) | map(select(.minimum!="0"))'
+          done
+          gcloud storage cat "gs://${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}/lifecycle/pdf-source-repair.json" | jq '{checked,exact,fallback,messagesUpdated}'
