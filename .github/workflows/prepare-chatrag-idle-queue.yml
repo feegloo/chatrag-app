@@ -48,11 +48,11 @@ jobs:
           const queueUrl=`https://cloudtasks.googleapis.com/v2/${queueName}`
           let response=await fetch(queueUrl,{headers})
           if(response.status===404) {
-            await request(`https://cloudtasks.googleapis.com/v2/${location}/queues`,'POST',{queue:{
+            await request(`https://cloudtasks.googleapis.com/v2/${location}/queues`,'POST',{
               name:queueName,
               rateLimits:{maxDispatchesPerSecond:1,maxConcurrentDispatches:1},
               retryConfig:{maxAttempts:20,maxRetryDuration:'86400s',minBackoff:'10s',maxBackoff:'300s',maxDoublings:5}
-            }})
+            })
           } else if(!response.ok) throw new Error('Queue inspection failed: '+response.status)
           const queue=await request(queueUrl)
           if(queue.state!=='RUNNING') throw new Error('Queue is not running')
