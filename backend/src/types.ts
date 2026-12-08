@@ -5,6 +5,7 @@ export type ConversationRecord = {
   id: string
   salt: string
   display_name: string | null
+  is_public?: boolean
   status: ConversationStatus
   storage_namespace: string
   vector_collection_name: string

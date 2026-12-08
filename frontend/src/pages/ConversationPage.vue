@@ -122,6 +122,10 @@
             :is-welcome="isUploadMessage(index)"
             :is-first-message="index === 0 && msg.role === 'assistant' && !msg.isParentMessage"
             :can-upload="canUpload"
+            :is-public="status.isPublic === true"
+            :show-visibility="index === firstAssistantIndex"
+            :can-change-visibility="status.role === 'owner'"
+            :visibility-busy="visibilityBusy"
             :wiki-ready="wikiReady"
             :c4-ready="c4Ready"
             :files="uploadFilesForMessage(index)"
@@ -150,6 +154,7 @@
             @message-animated="onMessageAnimated(msg.id)"
             @show-wiki="openWikiModal"
             @show-c4="openC4Modal"
+            @toggle-visibility="toggleConversationVisibility"
           />
           <div
             v-if="showInlineProcessing"
@@ -243,6 +248,7 @@ import {
   uploadMoreFiles,
   addUrlToConversation,
   createConversationThread,
+  setConversationVisibility,
   saveConversationToken,
   extractError,
   getConversationWiki,
@@ -257,6 +263,7 @@ import { getData, setData } from '../utils/localData'
 import { useRoute, useRouter } from 'vue-router'
 import ConversationHeader from '../components/ConversationHeader.vue'
 import ChatMessageItem from '../components/ChatMessage.vue'
+import { isPrivateVisitor } from '../utils/conversationVisibility'
 import WikiModal from '../components/WikiModal.vue'
 import ImageModal from '../components/ImageModal.vue'
 import ErrorDetail from '../components/ErrorDetail.vue'
@@ -303,6 +310,19 @@ defineOptions({ name: 'ConversationPage' })
 const conversationId = props.conversationId
 const question = ref('')
 const asking = ref(false)
+const visibilityBusy = ref(false)
+async function toggleConversationVisibility() {
+  if (status.value.role !== 'owner' || visibilityBusy.value) return
+  visibilityBusy.value = true
+  try {
+    const result = await setConversationVisibility(conversationId, !status.value.isPublic)
+    status.value.isPublic = result.isPublic
+  } catch (error) {
+    window.alert(extractError(error).message)
+  } finally {
+    visibilityBusy.value = false
+  }
+}
 const questionInput = ref<HTMLTextAreaElement | null>(null)
 const chatContainer = ref<HTMLDivElement | null>(null)
 
@@ -434,6 +454,9 @@ watch(sseEvent, (evt) => {
     case 'page_progress':
       parsedPages.value = (evt.data.parsed as number) ?? parsedPages.value
       totalPages.value = (evt.data.total as number) ?? totalPages.value
+      break
+    case 'visibility_changed':
+      loadConversation()
       break
     case 'message_appended':
       loadConversation()
@@ -573,17 +596,12 @@ function onRestored(newTranslations: Map<number, string>) {
 }
 
 // Viewer mode: when a viewer opens a shared conversation, show a hello message and let them reply
-const isViewer = computed(
-  () =>
-    status.value.role === 'viewer' &&
-    !status.value.parentMessageId &&
-    !status.value.parentConversationId,
-)
+const isViewer = computed(() => isPrivateVisitor(status.value))
 
 const roleLoaded = ref(false)
 const canUpload = computed(() => status.value.role === 'owner' || status.value.role === 'editor')
 const canReply = computed(
-  () => status.value.role === 'owner' || status.value.role === 'editor' || isViewer.value,
+  () => status.value.role === 'owner' || status.value.role === 'editor' || status.value.isPublic === true || isViewer.value,
 )
 const showCenteredProcessing = computed(
   () => !conversationLoadError.value && (!loaded.value ||
@@ -706,34 +724,31 @@ async function doLoadConversation() {
   const existingRenderKeysById = buildRenderKeyIndex(messages.value)
 
   // Viewer mode: show the original welcome message + a virtual hello message
-  const viewerMode =
-    response.role === 'viewer' && !response.parentMessageId && !response.parentConversationId
+  const viewerMode = isPrivateVisitor(response)
   if (viewerMode) {
-    if (messages.value.length === 0) {
-      const name = response.displayName || 'this topic'
-      const serverMessages = response.messages || []
-      const firstWelcome = serverMessages.find((m: ChatMessage) => m.role === 'assistant')
+    const name = response.displayName || 'this topic'
+    const serverMessages = response.messages || []
+    const firstWelcome = serverMessages.find((m: ChatMessage) => m.role === 'assistant')
 
-      const viewerMessages: MessageWithRenderKey<ChatMessage>[] = []
+    const viewerMessages: MessageWithRenderKey<ChatMessage>[] = []
 
-      // 1st message: original welcome message (same as owner sees, with file previews)
-      if (firstWelcome) {
-        viewerMessages.push({
-          ...firstWelcome,
-          __renderKey: firstWelcome.id ? `server:${firstWelcome.id}` : 'viewer-welcome',
-        })
-      }
-
-      // 2nd message: virtual hello. Action buttons live inline in the
-      // welcome message above — the hello stays a plain greeting.
+    // 1st message: original welcome message (same as owner sees, with file previews)
+    if (firstWelcome) {
       viewerMessages.push({
-        role: 'assistant',
-        content: `Hi! How can I help you with **${name}**?`,
-        __renderKey: 'viewer-hello',
+        ...firstWelcome,
+        __renderKey: firstWelcome.id ? `server:${firstWelcome.id}` : 'viewer-welcome',
       })
-
-      messages.value = viewerMessages
     }
+
+    // 2nd message: virtual hello. Action buttons live inline in the
+    // welcome message above — the hello stays a plain greeting.
+    viewerMessages.push({
+      role: 'assistant',
+      content: `Hi! How can I help you with **${name}**?`,
+      __renderKey: 'viewer-hello',
+    })
+
+    messages.value = viewerMessages
     loaded.value = true
     if (initialMessageCount.value === Infinity) {
       initialMessageCount.value = messages.value.length

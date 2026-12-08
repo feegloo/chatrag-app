@@ -10,6 +10,18 @@
       <!-- Action buttons (share / PDF / upload-more) — assistant messages only -->
       <div v-if="msg.role === 'assistant' && msg.content" class="msg-actions">
         <AppButton
+          v-if="showVisibility"
+          class="msg-action-btn conversation-visibility"
+          role="switch"
+          :aria-checked="isPublic"
+          aria-label="Public conversation"
+          :title="canChangeVisibility ? (isPublic ? 'Anyone with the link can read and reply' : 'Private conversation') : 'Only the author can change visibility'"
+          :disabled="!canChangeVisibility || visibilityBusy"
+          @click="$emit('toggle-visibility')"
+        >
+          {{ isPublic ? '🌐 Public' : '🔒 Private' }}
+        </AppButton>
+        <AppButton
           v-if="isFirstMessage && c4Ready"
           class="msg-action-btn"
           :title="mindMapLabel"
@@ -405,6 +417,10 @@ const props = withDefaults(
     wikiReady?: boolean
     c4Ready?: boolean
     isOwner?: boolean
+    isPublic?: boolean
+    showVisibility?: boolean
+    canChangeVisibility?: boolean
+    visibilityBusy?: boolean
   }>(),
   { maxVisibleActions: 2, isOwner: true },
 )
@@ -425,6 +441,7 @@ const emit = defineEmits<{
   'message-animated': []
   'show-wiki': []
   'show-c4': []
+  'toggle-visibility': []
 }>()
 
 // Use storageConversationId for file URLs (threads point to parent's storage).
@@ -1012,12 +1029,18 @@ function navigateFilePreview(delta: number) {
 
 .msg-actions {
   display: flex;
+  flex-wrap: wrap;
+  max-width: calc(100% - 28px);
   gap: 6px;
   position: absolute;
   top: 10px;
   right: 14px;
   opacity: 0;
   transition: opacity 0.15s;
+}
+.conversation-visibility[aria-checked='true'] {
+  color: #c4b5fd;
+  border-color: rgba(167, 139, 250, 0.4);
 }
 .msg-action-btn {
   display: inline-flex;

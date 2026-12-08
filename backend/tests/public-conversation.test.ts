@@ -1,0 +1,83 @@
+import request from 'supertest'
+import Koa from 'koa'
+import bodyParser from 'koa-bodyparser'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+const state = vi.hoisted(() => ({ id: 'publictest123456', isPublic: false, messages: [] as Array<Record<string, unknown>> }))
+vi.mock('../src/db.js', () => ({ query: vi.fn(async (sql: string, values: unknown[] = []) => {
+  if (sql.includes('FROM conversation_access_tokens')) {
+    const role = values[1] === 'owner-secret' ? 'owner' : values[1] === 'editor-secret' ? 'editor' : undefined
+    return { rows: role && values[0] === state.id ? [{ role }] : [] }
+  }
+  if (sql.startsWith('UPDATE conversations SET is_public')) {
+    state.isPublic = values[1] as boolean
+    return { rows: [{ id: state.id, is_public: state.isPublic }] }
+  }
+  if (sql.includes('INSERT INTO conversation_messages')) {
+    state.messages.push({ id: values[0], conversation_id: values[1], role: values[2], content: values[3], citations_json: JSON.parse(values[4] as string), user_id: 0 })
+    return { rows: [] }
+  }
+  if (sql.includes('COUNT(')) return { rows: [] }
+  if (sql.includes('FROM conversations') && sql.includes('WHERE id = $1')) return { rows: [{ id: state.id, display_name: 'Visibility test', is_public: state.isPublic, status: 'ready', storage_namespace: state.id, vector_collection_name: 'test', parent_message_id: null, parent_conversation_id: null }] }
+  if (sql.includes('FROM conversation_messages') && !sql.includes('internal_kind')) return { rows: state.messages }
+  if (sql.includes('FROM uploaded_files') || sql.includes('FROM access_requests') || sql.includes('internal_kind')) return { rows: [] }
+  throw new Error('Unexpected SQL: '+sql)
+}) }))
+vi.mock('../src/python/answering.js', () => ({ answerQuestion: vi.fn(async () => ({ parsedJson: { answer: 'Public control answer', citations: [] } })) }))
+vi.mock('../src/python/reindex.js', () => ({ ensureCollectionIndexed: vi.fn(async () => {}) }))
+vi.mock('../src/storage/gcs-storage.js', () => ({ restoreIndexingArtifacts: vi.fn(async () => {}), uploadLocalFileToGcs: vi.fn() }))
+vi.mock('../src/utils/inspired-image.js', async (original) => ({ ...(await original() as object), isEligibleForImageAugmentation: () => false }))
+import { conversationsRouter } from '../src/routes/conversations.js'
+import { askRouter } from '../src/routes/ask.js'
+const app = new Koa().use(bodyParser()).use(conversationsRouter.routes()).use(askRouter.routes()).callback()
+const url = () => `/conversations/${state.id}`
+beforeEach(() => {
+  state.isPublic = false
+  state.messages = [
+    { id: 'welcome123456789', conversation_id: state.id, role: 'assistant', content: 'Document introduction', citations_json: null, user_id: 0 },
+    { id: 'question12345678', conversation_id: state.id, role: 'user', content: 'Private question', citations_json: null, user_id: 0 },
+    { id: 'answer1234567890', conversation_id: state.id, role: 'assistant', content: 'Private answer', citations_json: null, user_id: 0 },
+  ]
+})
+describe('conversation public/private access', () => {
+  it('keeps private history behind the token and exposes only the welcome to visitors', async () => {
+    const guest = await request(app).get(url())
+    expect(guest.status).toBe(200)
+    expect(guest.body.isPublic).toBe(false)
+    expect(guest.body.messages.map((m: { content: string }) => m.content)).toEqual(['Document introduction'])
+    expect(guest.headers['cache-control']).toBe('private, no-store')
+    const owner = await request(app).get(url()).set('x-conversation-token', 'owner-secret')
+    expect(owner.body.messages).toHaveLength(3)
+  })
+  it('allows only the owner to change visibility in either direction', async () => {
+    for (const token of ['', 'wrong-secret', 'editor-secret']) expect((await request(app).patch(url()+'/visibility').set('x-conversation-token', token).send({ isPublic: true })).status).toBe(403)
+    const opened = await request(app).patch(url()+'/visibility').set('x-conversation-token', 'owner-secret').send({ isPublic: true })
+    expect(opened.status).toBe(200)
+    expect(opened.body).toEqual({ conversationId: state.id, isPublic: true })
+    for (const token of ['', 'wrong-secret', 'editor-secret']) expect((await request(app).patch(url()+'/visibility').set('x-conversation-token', token).send({ isPublic: false })).status).toBe(403)
+    expect((await request(app).patch(url()+'/visibility').set('x-conversation-token', 'owner-secret').send({ isPublic: false })).status).toBe(200)
+    expect(state.isPublic).toBe(false)
+  })
+  it('rejects invalid visibility values', async () => {
+    expect((await request(app).patch(url()+'/visibility').set('x-conversation-token', 'owner-secret').send({ isPublic: 'true' })).status).toBe(400)
+    expect(state.isPublic).toBe(false)
+  })
+  it('lets guests append to the same public conversation and revokes access when made private', async () => {
+    expect((await request(app).post('/ask').send({ conversationId: state.id, question: 'Control question' })).status).toBe(403)
+    await request(app).patch(url()+'/visibility').set('x-conversation-token', 'owner-secret').send({ isPublic: true })
+    const guest = await request(app).get(url())
+    expect(guest.body.messages).toHaveLength(3)
+    expect(guest.body.role).toBe('viewer')
+    expect((await request(app).patch(url()+'/name').send({ displayName: 'Unauthorized rename' })).status).toBe(403)
+    expect((await request(app).post(url()+'/reindex').send({})).status).toBe(403)
+    expect((await request(app).post(url()+'/files').attach('files', Buffer.from('not allowed'), 'test.txt')).status).toBe(403)
+    const answer = await request(app).post('/ask').send({ conversationId: state.id, question: 'Control question' })
+    expect(answer.status).toBe(200)
+    expect(answer.body.answer).toBe('Public control answer')
+    expect(state.messages).toHaveLength(5)
+    expect(state.messages.every(m => m.conversation_id === state.id)).toBe(true)
+    await request(app).patch(url()+'/visibility').set('x-conversation-token', 'owner-secret').send({ isPublic: false })
+    expect((await request(app).get(url())).body.messages).toHaveLength(1)
+    expect((await request(app).post('/ask').send({ conversationId: state.id, question: 'No longer allowed' })).status).toBe(403)
+    expect(state.messages).toHaveLength(5)
+  })
+})

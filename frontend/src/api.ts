@@ -133,6 +133,7 @@ export type ConversationStatus = {
   displayName: string | null
   status: 'processing' | 'ready' | 'failed'
   role: 'owner' | 'editor' | 'viewer'
+  isPublic?: boolean
   parentMessageId: string | null
   parentConversationId: string | null
   storageNamespace?: string
@@ -742,4 +743,11 @@ export async function getConversationC4(conversationId: string): Promise<string 
     { headers: authHeaders(conversationId) },
   )
   return response.data.content
+}
+
+export async function setConversationVisibility(conversationId: string, isPublic: boolean) {
+  const response = await api.patch(`/conversations/${conversationId}/visibility`, { isPublic }, {
+    headers: authHeaders(conversationId),
+  })
+  return response.data as { conversationId: string; isPublic: boolean }
 }

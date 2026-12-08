@@ -29,6 +29,21 @@ function baseProps() {
 }
 
 describe('ChatMessage', () => {
+  it('shows the conversation visibility switch only where requested and lets the owner toggle it', async () => {
+    const wrapper = mount(ChatMessage, { props: { ...baseProps(), showVisibility: true, isPublic: false, canChangeVisibility: true } })
+    const toggle = wrapper.get('[role="switch"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(toggle.text()).toContain('Private')
+    await toggle.trigger('click')
+    expect(wrapper.emitted('toggle-visibility')).toHaveLength(1)
+    await wrapper.setProps({ isPublic: true })
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    expect(toggle.text()).toContain('Public')
+    await wrapper.setProps({ canChangeVisibility: false })
+    expect(toggle.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
   afterEach(() => {
     document.body.innerHTML = ''
     vDropdownHideSpy.mockClear()

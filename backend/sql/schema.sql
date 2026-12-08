@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   id                      TEXT PRIMARY KEY,
   salt                    UUID NOT NULL DEFAULT gen_random_uuid(),
   display_name            TEXT,
+  is_public               BOOLEAN NOT NULL DEFAULT FALSE,
   status                  TEXT NOT NULL DEFAULT 'processing',
   storage_namespace       TEXT NOT NULL,
   vector_collection_name  TEXT NOT NULL,

@@ -1,3 +1,4 @@
+import { canPostToConversation } from '../utils/conversation-access.js'
 import Router from '@koa/router'
 import path from 'node:path'
 import fs from 'node:fs/promises'
@@ -189,13 +190,13 @@ imageGenRouter.post('/generate-image', async (ctx) => {
 
   const token = getConversationToken(ctx)
   const role = await resolveConversationRole(conversationId, token)
-  if (role !== 'owner' && role !== 'editor') {
+  const data = await getConversation(conversationId)
+  if (!canPostToConversation(role, data.conversation)) {
     ctx.status = 403
     ctx.body = { error: 'Only the conversation owner can generate images' }
     return
   }
 
-  const data = await getConversation(conversationId)
   if (!data.conversation) {
     ctx.status = 404
     ctx.body = { error: 'Conversation not found' }
@@ -289,13 +290,13 @@ imageGenRouter.post('/announce-image', async (ctx) => {
 
   const token = getConversationToken(ctx)
   const role = await resolveConversationRole(conversationId, token)
-  if (role !== 'owner' && role !== 'editor') {
+  const data = await getConversation(conversationId)
+  if (!canPostToConversation(role, data.conversation)) {
     ctx.status = 403
     ctx.body = { error: 'Only the conversation owner can generate images' }
     return
   }
 
-  const data = await getConversation(conversationId)
   if (!data.conversation) {
     ctx.status = 404
     ctx.body = { error: 'Conversation not found' }
@@ -338,13 +339,13 @@ imageGenRouter.post('/generate-image-stream', async (ctx) => {
 
   const token = getConversationToken(ctx)
   const role = await resolveConversationRole(conversationId, token)
-  if (role !== 'owner' && role !== 'editor') {
+  const data = await getConversation(conversationId)
+  if (!canPostToConversation(role, data.conversation)) {
     ctx.status = 403
     ctx.body = { error: 'Only the conversation owner can generate images' }
     return
   }
 
-  const data = await getConversation(conversationId)
   if (!data.conversation) {
     ctx.status = 404
     ctx.body = { error: 'Conversation not found' }

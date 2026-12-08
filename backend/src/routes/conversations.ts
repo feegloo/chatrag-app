@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { v4 as uuidv4 } from 'uuid'
 import {
   getConversation,
+  setConversationVisibility,
   resolveConversationRole,
   insertUploadedFile,
   updateConversationStatus,
@@ -39,6 +40,7 @@ import { bindStreamLifecycle, isStreamClosed } from '../utils/stream-lifecycle.j
 import { query } from '../db.js'
 import { publishIndexingJob } from '../indexing-jobs.js'
 import { config } from '../config.js'
+import { visibleConversationMessages } from '../utils/conversation-access.js'
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE } })
 const stalledAfterMinutes = 45
@@ -328,7 +330,33 @@ conversationsRouter.get('/conversations/:conversationId/events', async (ctx) => 
   }, 15_000)
 })
 
+const visibilitySchema = z.object({ isPublic: z.boolean() })
+
+conversationsRouter.patch('/conversations/:conversationId/visibility', async (ctx) => {
+  const conversationId = ctx.params.conversationId
+  const role = await resolveConversationRole(conversationId, getConversationToken(ctx))
+  if (role !== 'owner') {
+    ctx.status = 403
+    ctx.body = { error: 'Only the owner can change conversation visibility' }
+    return
+  }
+  const parsed = visibilitySchema.safeParse(ctx.request.body)
+  if (!parsed.success) {
+    ctx.status = 400
+    ctx.body = { error: 'isPublic must be a boolean' }
+    return
+  }
+  const conversation = await setConversationVisibility(conversationId, parsed.data.isPublic)
+  if (!conversation) {
+    ctx.status = 404
+    ctx.body = { error: 'Conversation not found' }
+    return
+  }
+  ctx.body = { conversationId, isPublic: conversation.is_public }
+})
+
 conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
+  ctx.set('Cache-Control', 'private, no-store')
   const conversationId = ctx.params.conversationId
   const token = getConversationToken(ctx)
   const role = await resolveConversationRole(conversationId, token)
@@ -340,8 +368,10 @@ conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
     return
   }
 
+  const visibleMessages = visibleConversationMessages(data.conversation, data.messages, role)
+
   // Gather thread reply counts for all assistant messages
-  const assistantMessageIds = data.messages
+  const assistantMessageIds = visibleMessages
     .filter((m) => m.role === 'assistant' && m.id)
     .map((m) => m.id)
   const threadCounts = await getThreadReplyCountsForMessages(assistantMessageIds)
@@ -368,6 +398,7 @@ conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
   ctx.body = {
     conversationId: data.conversation.id,
     displayName: data.conversation.display_name || null,
+    isPublic: data.conversation.is_public === true,
     status: data.conversation.status,
     canRetryIndexing,
     role,
@@ -382,7 +413,7 @@ conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
       sizeBytes: Number(file.size_bytes),
       metadata: file.metadata_json || null,
     })),
-    messages: data.messages.map((message) => {
+    messages: visibleMessages.map((message) => {
       const raw = message.citations_json
       const uploadedFileNames = raw && !Array.isArray(raw) ? raw._uploadedFileNames : undefined
       // Citations shapes:
@@ -414,7 +445,7 @@ conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
       }
     }),
     suggestedQuestions: [] as string[],
-    accessRequests: data.accessRequests.map((row) => ({
+    accessRequests: (role === 'viewer' ? [] : data.accessRequests).map((row) => ({
       id: row.id,
       displayName: row.display_name,
       status: row.status,

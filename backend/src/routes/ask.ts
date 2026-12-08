@@ -1,3 +1,4 @@
+import { canPostToConversation } from '../utils/conversation-access.js'
 import Router from '@koa/router'
 import path from 'node:path'
 import { z } from 'zod'
@@ -60,18 +61,17 @@ askRouter.post('/ask', async (ctx) => {
   const { conversationId, question, userId: bodyUserId, language } = parsed.data
   const conversationLanguage = resolveConversationLanguage(language)
 
-  // Only owners/editors can post questions
+  // Owners/editors and visitors of public conversations can post questions
   const token = getConversationToken(ctx)
   const role = await resolveConversationRole(conversationId, token)
-  if (role !== 'owner' && role !== 'editor') {
+  const data = await getConversation(conversationId)
+  if (!canPostToConversation(role, data.conversation)) {
     ctx.status = 403
-    ctx.body = { error: 'Only the conversation owner can reply' }
+    ctx.body = { error: 'This private conversation requires an owner or editor token' }
     return
   }
 
   const userId = bodyUserId ?? 0
-
-  const data = await getConversation(conversationId)
 
   if (!data.conversation) {
     ctx.status = 404

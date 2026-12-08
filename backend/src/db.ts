@@ -20,6 +20,7 @@ export async function query<T extends QueryResultRow = any>(sql: string, params:
 // Indexes used by the /debug page. Kept idempotent so it's safe to run on
 // every startup; Postgres skips any that already exist.
 const DEBUG_INDEX_STATEMENTS = [
+  'ALTER TABLE conversations ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT FALSE',
   'CREATE INDEX IF NOT EXISTS idx_conversations_created_at ON conversations(created_at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_conversation_messages_created_at ON conversation_messages(created_at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_suggested_questions_created_at ON suggested_questions(created_at DESC)',

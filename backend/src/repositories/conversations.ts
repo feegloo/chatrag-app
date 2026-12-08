@@ -60,7 +60,7 @@ export async function updateConversationDisplayName(id: string, displayName: str
 
 export async function getConversation(id: string, _role: ConversationRole = 'viewer') {
   const conversationResult = await query<ConversationRecord>(
-    `SELECT id, salt, display_name, status, storage_namespace, vector_collection_name, indexing_mode, error_message, parent_message_id, parent_conversation_id, updated_at
+    `SELECT id, salt, display_name, is_public, status, storage_namespace, vector_collection_name, indexing_mode, error_message, parent_message_id, parent_conversation_id, updated_at
      FROM conversations
      WHERE id = $1`,
     [id],
@@ -337,7 +337,8 @@ export async function insertConversationMessage(params: {
   if (!isInternal) {
     emitConversationEvent(params.conversationId, {
       event: 'message_appended',
-      data: { messageId: id, role: params.role },
+      // Clients reload via their authorized GET; do not broadcast private message IDs.
+      data: {},
     })
   }
   return id
@@ -577,4 +578,14 @@ export async function getConversationThreadReplyCount(conversationId: string): P
     [conversationId],
   )
   return parseInt(result.rows[0]?.count || '0', 10)
+}
+
+export async function setConversationVisibility(id: string, isPublic: boolean) {
+  const result = await query<{ id: string; is_public: boolean }>(
+    'UPDATE conversations SET is_public = $2, updated_at = NOW() WHERE id = $1 RETURNING id, is_public',
+    [id, isPublic],
+  )
+  const conversation = result.rows[0]
+  if (conversation) emitConversationEvent(id, { event: 'visibility_changed', data: { isPublic: conversation.is_public } })
+  return conversation ?? null
 }
