@@ -1,0 +1,65 @@
+name: Remove obsolete idle polling after natural stop proof
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/remove-obsolete-idle-schedule.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Require successful natural idle verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ((attempt=0;attempt<80;attempt++)); do
+            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48056240788" --jq '[.status,.conclusion] | join(" ")')"
+            case "$result" in
+              "completed success") exit 0 ;;
+              "completed "*) echo "::error::Natural stop verification did not succeed."; exit 1 ;;
+            esac
+            sleep 15
+          done
+          exit 1
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Back up and delete only the paused legacy idle schedule
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          script="$(cat <<'JS'
+          import {Storage} from '@google-cloud/storage'
+          const storage=new Storage()
+          const auth=storage.authClient
+          const project=await auth.getProjectId()
+          const headers={Authorization:`Bearer ${await auth.getAccessToken()}`}
+          const bucket=storage.bucket(`chatrag-storage-${project}`)
+          const url=`https://cloudscheduler.googleapis.com/v1/projects/${project}/locations/europe-west1/jobs/chatrag-cloudsql-idle`
+          let response=await fetch(url,{headers})
+          if(response.ok) {
+            const job=await response.json()
+            if(job.state!=='PAUSED'||!job.httpTarget?.uri?.endsWith('/api/lifecycle/idle')) throw new Error('Legacy job did not match the verified paused idle callback')
+            const backup={...job,httpTarget:{...job.httpTarget,headers:{Authorization:'RESTORE_FROM_LIFECYCLE_IDLE_TOKEN'}}}
+            await bucket.file('lifecycle/repairs/old-idle-scheduler.json').save(JSON.stringify(backup))
+            response=await fetch(url,{method:'DELETE',headers})
+            if(!response.ok) throw new Error('Could not delete the paused schedule: '+response.status)
+          } else if(response.status!==404) throw new Error('Could not inspect schedule: '+response.status)
+          response=await fetch(url,{headers})
+          if(response.status!==404) throw new Error('Legacy schedule still exists')
+          const sqlResponse=await fetch(`https://sqladmin.googleapis.com/sql/v1beta4/projects/${project}/instances/chatrag-db-instance`,{headers})
+          if(!sqlResponse.ok) throw new Error('Could not verify SQL state')
+          const sql=await sqlResponse.json()
+          await bucket.file('lifecycle/scheduler-removed.json').save(JSON.stringify({observedAt:new Date().toISOString(),schedulerState:'DELETED',sqlState:sql.state,activationPolicy:sql.settings?.activationPolicy}))
+          JS
+          )"
+          gcloud run jobs deploy chatrag-remove-old-idle-schedule --project "$PROJECT_ID" --region europe-west1 \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:6eb6d040ce129e1562c7279df724a7b974163bd1" \
+            --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 2m --clear-env-vars \
+            --command node --args "^~^--input-type=module~--eval~$script" --quiet
+          gcloud run jobs execute chatrag-remove-old-idle-schedule --project "$PROJECT_ID" --region europe-west1 --wait
+          gcloud storage cat "gs://chatrag-storage-$PROJECT_ID/lifecycle/scheduler-removed.json" | jq -e '.schedulerState=="DELETED"'
