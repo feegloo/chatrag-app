@@ -2,6 +2,7 @@ import { ref } from 'vue'
 
 export const backendLifecycleEnabled = import.meta.env.VITE_BACKEND_LIFECYCLE === 'true'
 const apiBase = (import.meta.env.VITE_LIFECYCLE_BASE_URL || '/api').replace(/\/$/, '')
+const backendApiBase = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '')
 const readyForMs = 20 * 60 * 1000
 const startTimeoutMs = 15 * 60 * 1000
 
@@ -13,14 +14,16 @@ let activitySignal: Promise<void> | undefined
 
 async function pollReadiness() {
   const deadline = Date.now() + startTimeoutMs
+  let wakeAccepted = false
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(`${apiBase}/lifecycle/wake`, {
-        method: 'POST',
+      const response = await fetch(wakeAccepted ? `${backendApiBase}/lifecycle/ready` : `${apiBase}/lifecycle/wake`, {
+        method: wakeAccepted ? 'GET' : 'POST',
         cache: 'no-store',
         signal: AbortSignal.timeout(20_000),
       })
-      if (response.status === 200) {
+      if (response.ok) {
+        wakeAccepted = true
         const status = (await response.json()) as { ready?: boolean }
         if (status.ready) {
           readyAt = Date.now()
@@ -62,7 +65,7 @@ function sendActivitySignal(): Promise<void> {
     if (status.ready) readyAt = Date.now()
     else readyAt = 0
   }).catch(() => {
-    lastActivitySignalAt = 0
+    // Keep the rate limit during outages; the next activity window can retry.
   }).finally(() => { activitySignal = undefined })
   return activitySignal
 }
