@@ -1,0 +1,69 @@
+name: Audit idle project resources
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/audit-idle-project.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Inspect resources without sending requests to the application
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+        run: |
+          script="$(cat <<'JS'
+          import { Storage } from '@google-cloud/storage'
+          const storage = new Storage()
+          const auth = storage.authClient
+          const project = await auth.getProjectId()
+          const headers = { Authorization: `Bearer ${await auth.getAccessToken()}` }
+          const results = {observedAt:new Date().toISOString()}
+          async function get(name,url,select) {
+            try {
+              const r=await fetch(url,{headers,signal:AbortSignal.timeout(20000)})
+              const d=await r.json()
+              results[name]=r.ok?select(d):{http:r.status,message:d.error?.message}
+            } catch(e) {results[name]={error:e.message}}
+          }
+          await get('sql',`https://sqladmin.googleapis.com/sql/v1beta4/projects/${project}/instances`,
+            d=>(d.items??[]).map(x=>({name:x.name,state:x.state,policy:x.settings?.activationPolicy,tier:x.settings?.tier,diskGB:x.settings?.dataDiskSizeGb,availability:x.settings?.availabilityType})))
+          const region='europe-west1'
+          await get('services',`https://run.googleapis.com/v2/projects/${project}/locations/${region}/services`,
+            d=>(d.services??[]).map(x=>({name:x.name.split('/').pop(),scaling:x.scaling,revisionScaling:x.template?.scaling,cpuIdle:x.template?.containers?.[0]?.resources?.cpuIdle,traffic:x.trafficStatuses?.map(t=>({revision:t.revision,percent:t.percent,tag:t.tag}))})))
+          await get('workers',`https://run.googleapis.com/v2/projects/${project}/locations/${region}/workerPools`,
+            d=>(d.workerPools??[]).map(x=>({name:x.name,scaling:x.scaling})))
+          await get('indexingExecutions',`https://run.googleapis.com/v2/projects/${project}/locations/${region}/jobs/chatrag-index-on-demand/executions?pageSize=5`,
+            d=>(d.executions??[]).map(x=>({name:x.name,start:x.startTime,completion:x.completionTime,running:x.runningCount})))
+          for(const [key,metric] of [['instances','container/instance_count'],['requests','request_count']]) {
+            const url=new URL(`https://monitoring.googleapis.com/v3/projects/${project}/timeSeries`)
+            url.searchParams.set('filter',`metric.type="run.googleapis.com/${metric}" AND resource.type="cloud_run_revision"`)
+            url.searchParams.set('interval.startTime',new Date(Date.now()-15*60000).toISOString())
+            url.searchParams.set('interval.endTime',new Date().toISOString())
+            url.searchParams.set('view','FULL')
+            await get(key,url,d=>(d.timeSeries??[]).map(x=>({service:x.resource.labels.service_name,revision:x.resource.labels.revision_name,labels:x.metric.labels,points:x.points?.slice(0,3)})))
+          }
+          await get('addresses',`https://compute.googleapis.com/compute/v1/projects/${project}/aggregated/addresses`,
+            d=>Object.values(d.items??{}).flatMap(x=>(x.addresses??[]).map(a=>({name:a.name,address:a.address,type:a.addressType,status:a.status,purpose:a.purpose,users:a.users}))))
+          await get('loadBalancers',`https://compute.googleapis.com/compute/v1/projects/${project}/aggregated/forwardingRules`,
+            d=>Object.values(d.items??{}).flatMap(x=>(x.forwardingRules??[]).map(a=>({name:a.name,IPAddress:a.IPAddress}))))
+          await get('virtualMachines',`https://compute.googleapis.com/compute/v1/projects/${project}/aggregated/instances`,
+            d=>Object.values(d.items??{}).flatMap(x=>(x.instances??[]).map(a=>({name:a.name,status:a.status}))))
+          const bucket=storage.bucket(process.env.DIAGNOSTIC_BUCKET)
+          try {const [activity]=await bucket.file('lifecycle/activity.json').download();const a=JSON.parse(activity);results.activity={lastActiveAt:new Date(a.lastActiveAt).toISOString(),activeLeases:Object.values(a.leases??{}).filter(x=>x>Date.now()).length}} catch(e){results.activity={error:e.message}}
+          await bucket.file('lifecycle/idle-audit.json').save(JSON.stringify(results))
+          JS
+          )"
+          gcloud run jobs deploy chatrag-sleep-check --project "$PROJECT_ID" --region europe-west1 \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:a46185ae25f819609b8a63af3cea9456e8785da2" \
+            --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 180s \
+            --update-env-vars "DIAGNOSTIC_BUCKET=${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}" --command node --args "^~^--input-type=module~--eval~$script" --quiet
+          gcloud run jobs execute chatrag-sleep-check --project "$PROJECT_ID" --region europe-west1 --wait
+          gcloud storage cat "gs://${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}/lifecycle/idle-audit.json"
