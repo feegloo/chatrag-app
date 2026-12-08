@@ -1,0 +1,97 @@
+name: Release fast ChatRAG API
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/release-fast-api.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CANDIDATE: f6244748bf992255ad0276ddcf0fa43401e39328
+      EXPECTED_MAIN: 064d21e14e4aed00903bcae88588fc3e9cbe9ca5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: docker/setup-buildx-action@v3
+      - name: Build candidate backend image
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud auth configure-docker gcr.io --quiet
+          docker buildx build --platform linux/amd64 --tag "gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE" \
+            --cache-from type=gha --cache-to type=gha,mode=max --push .
+      - name: Build matching static frontend
+        working-directory: frontend
+        env:
+          VITE_BACKEND_LIFECYCLE: 'true'
+          VITE_LIFECYCLE_BASE_URL: /api
+          VITE_API_BASE_URL: https://chatrag-533524623308.europe-west1.run.app/api
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
+          VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
+        run: |
+          npm ci
+          npm run build
+      - name: Compare old and candidate conversation latency
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_MAIN" ]]
+          args=(--project "$PROJECT_ID" --region europe-west1 --quiet)
+          old="$(gcloud run services describe chatrag "${args[@]}" --format=json)"
+          old_url="$(jq -er .status.url <<<"$old")"
+          old_revision="$(jq -er '.status.traffic[] | select(.percent==100) | .revisionName' <<<"$old")"
+          echo "$old_revision" > "$RUNNER_TEMP/old-backend"
+          gcloud run deploy chatrag "${args[@]}" --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE" --no-traffic --tag api-fast-check
+          candidate="$(gcloud run services describe chatrag "${args[@]}" --format=json)"
+          fast_url="$(jq -er '.status.traffic[] | select(.tag=="api-fast-check") | .url' <<<"$candidate")"
+          fast_revision="$(jq -er '.status.traffic[] | select(.tag=="api-fast-check") | .revisionName' <<<"$candidate")"
+          echo "$fast_revision" > "$RUNNER_TEMP/fast-backend"
+          curl -fsS --max-time 60 "$fast_url/api/lifecycle/ready" | jq -e '.ready==true'
+          for mode in before after; do
+            url="$old_url"
+            [[ "$mode" == before ]] || url="$fast_url"
+            for ((attempt=0;attempt<3;attempt++)); do
+              curl -fsS --max-time 30 -o /dev/null -w '%{time_starttransfer}\n' "$url/api/conversations/hqbqMCfrjbrA1XQR" >> "$RUNNER_TEMP/$mode-latency.txt"
+            done
+          done
+          python3 - <<'PY'
+          import json,os,statistics
+          root=os.environ['RUNNER_TEMP']
+          before=[float(x) for x in open(root+'/before-latency.txt')]
+          after=[float(x) for x in open(root+'/after-latency.txt')]
+          result={'beforeSeconds':before,'afterSeconds':after,'beforeMedianSeconds':statistics.median(before),'afterMedianSeconds':statistics.median(after)}
+          print(json.dumps(result,indent=2))
+          assert statistics.median(after)<statistics.median(before)*0.65, 'Candidate did not materially reduce response latency'
+          json.dump(result,open(root+'/api-latency-proof.json','w'))
+          PY
+      - name: Release verified backend and frontend
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_MAIN" ]]
+          args=(--project "$PROJECT_ID" --region europe-west1 --quiet)
+          old_revision="$(cat "$RUNNER_TEMP/old-backend")"
+          fast_revision="$(cat "$RUNNER_TEMP/fast-backend")"
+          rollback() { gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$old_revision=100"; }
+          trap rollback ERR
+          gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$fast_revision=100"
+          curl -fsS --max-time 30 "https://chatrag-533524623308.europe-west1.run.app/api/conversations/hqbqMCfrjbrA1XQR" -o /dev/null
+          npx --yes firebase-tools@15.38.1 deploy --only hosting --project "$PROJECT_ID" --non-interactive
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$CANDIDATE" --jq .object.sha
+          gcloud run services update-traffic chatrag "${args[@]}" --to-latest --remove-tags api-fast-check
+          trap - ERR
