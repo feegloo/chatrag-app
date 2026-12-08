@@ -5,12 +5,23 @@ on:
     paths: ['.github/workflows/remove-obsolete-idle-schedule.yml']
 permissions:
   contents: write
-  actions: read
+  actions: write
+concurrency:
+  group: chatrag-obsolete-idle-cleanup
+  cancel-in-progress: true
 jobs:
   cleanup:
     runs-on: ubuntu-latest
     timeout-minutes: 110
     steps:
+      - name: Cancel superseded cleanup attempts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/remove-obsolete-idle-schedule.yml/runs?branch=chatrag-cost-runtime&per_page=30" --jq ".workflow_runs[] | select(.id < $GITHUB_RUN_ID and (.status == \"in_progress\" or .status == \"queued\")) | .id" > "$RUNNER_TEMP/old-cleanups.txt"
+          while read -r run; do
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$run/cancel" || true
+          done < "$RUNNER_TEMP/old-cleanups.txt"
       - name: Require successful natural idle verification
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,7 +58,7 @@ jobs:
             const backup={...job,httpTarget:{...job.httpTarget,headers:{Authorization:'RESTORE_FROM_LIFECYCLE_IDLE_TOKEN'}}}
             await bucket.file('lifecycle/repairs/old-idle-scheduler.json').save(JSON.stringify(backup))
             response=await fetch(url,{method:'DELETE',headers})
-            if(!response.ok) throw new Error('Could not delete the paused schedule: '+response.status)
+            if(!response.ok&&response.status!==404) throw new Error('Could not delete the paused schedule: '+response.status)
           } else if(response.status!==404) throw new Error('Could not inspect schedule: '+response.status)
           response=await fetch(url,{headers})
           if(response.status!==404) throw new Error('Legacy schedule still exists')
