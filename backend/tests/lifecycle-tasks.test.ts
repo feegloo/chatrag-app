@@ -1,0 +1,111 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const data = vi.hoisted(() => ({
+  state: { lastActiveAt: 0, stopLock: null as string | null, stopLockUntil: 0, leases: {} },
+}))
+vi.mock('../src/db.js', () => ({ query: vi.fn() }))
+vi.mock('@google-cloud/storage', () => ({ Storage: class {
+  authClient = {
+    getAccessToken: async () => 'test-google-token',
+    getProjectId: async () => 'test-project',
+  }
+  bucket() {
+    return { file: () => ({
+      getMetadata: async () => [{ generation: '1' }],
+      download: async () => [Buffer.from(JSON.stringify(data.state))],
+      save: async (body: string) => { data.state = JSON.parse(body) },
+    }) }
+  }
+} }))
+
+function context(path: string, token = 'Bearer test-idle-token') {
+  return { method: 'POST', path, get: () => token, set: vi.fn(), status: 0, body: {} }
+}
+
+beforeEach(() => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-08T12:06:00Z'))
+  vi.stubEnv('LIFECYCLE_BUCKET', 'test-bucket')
+  vi.stubEnv('LIFECYCLE_CONTROLLER', 'true')
+  vi.stubEnv('LIFECYCLE_SQL_INSTANCE', 'test-sql')
+  vi.stubEnv('LIFECYCLE_IDLE_TOKEN', 'test-idle-token')
+  vi.stubEnv('LIFECYCLE_BACKEND_READY_URL', 'https://backend.test/ready')
+  vi.stubEnv('LIFECYCLE_TASKS_QUEUE', 'projects/test-project/locations/europe-west1/queues/idle')
+  vi.stubEnv('LIFECYCLE_TASKS_TARGET', 'https://controller.test/api/lifecycle/idle')
+  vi.stubEnv('INDEXING_RUN_JOB', '')
+  data.state = { lastActiveAt: Date.now(), stopLock: null, stopLockUntil: 0, leases: {} }
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('event-driven database lifecycle', () => {
+  it('schedules one delayed check across repeated readiness polls', async () => {
+    const request = vi.fn(async (url: string) => {
+      if (url.includes('cloudtasks')) return new Response('{}')
+      if (url.includes('sqladmin')) return Response.json({state:'RUNNABLE',settings:{activationPolicy:'ALWAYS'}})
+      return Response.json({ready:true})
+    })
+    vi.stubGlobal('fetch', request)
+    const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+    for (let count = 0; count < 2; count++) {
+      const ctx = context('/api/lifecycle/wake')
+      await lifecycleMiddleware(ctx as never, vi.fn())
+      expect(ctx.body).toEqual({ready:true})
+    }
+    const tasks = request.mock.calls.filter(([url]) => url.includes('cloudtasks'))
+    expect(tasks).toHaveLength(1)
+    const task = JSON.parse((tasks[0] as unknown as [string, RequestInit])[1].body as string).task
+    expect(task.scheduleTime).toBe('2026-12-08T12:30:00.000Z')
+  })
+
+  it('reschedules after actual user activity without stopping SQL', async () => {
+    data.state.lastActiveAt = Date.now() - 10 * 60_000
+    const request = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', request)
+    const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+    const ctx = context('/api/lifecycle/idle')
+    await lifecycleMiddleware(ctx as never, vi.fn())
+    expect(ctx.body).toEqual({stopped:false})
+    expect(request).toHaveBeenCalledTimes(1)
+    const task = JSON.parse(request.mock.calls[0][1].body as string).task
+    expect(task.scheduleTime).toBe('2026-12-08T12:26:00.000Z')
+    expect(data.state.lastActiveAt).toBe(Date.now() - 10 * 60_000)
+  })
+
+  it('ends the chain once SQL is stopped', async () => {
+    data.state.lastActiveAt = Date.now() - 35 * 60_000
+    const request = vi.fn(async () => Response.json({settings:{activationPolicy:'NEVER'}}))
+    vi.stubGlobal('fetch', request)
+    const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+    const ctx = context('/api/lifecycle/idle')
+    await lifecycleMiddleware(ctx as never, vi.fn())
+    expect(ctx.body).toEqual({stopped:true})
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(String(request.mock.calls[0][0])).toContain('sqladmin')
+  })
+
+  it('rejects unauthorized attempts to stop the database', async () => {
+    const request = vi.fn()
+    vi.stubGlobal('fetch', request)
+    const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+    const ctx = context('/api/lifecycle/idle', '')
+    await lifecycleMiddleware(ctx as never, vi.fn())
+    expect(ctx.status).toBe(401)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('retries enqueue failures on the next wake request', async () => {
+    const request = vi.fn(async () => new Response('{}',{status:403}))
+    vi.stubGlobal('fetch', request)
+    const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+    for (let count = 0; count < 2; count++) {
+      await expect(lifecycleMiddleware(context('/api/lifecycle/wake') as never, vi.fn()))
+        .rejects.toThrow('Could not schedule idle check (403)')
+    }
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+})
