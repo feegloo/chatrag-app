@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { normalizePdfText } from '../../utils/pdfText'
 /**
  * Renders a parsed assistant message: markdown text interleaved with
  * `[prompt:…]` (Action) and `[action:…]` (MessageContentAction) tokens,
@@ -221,7 +222,9 @@ function setupTooltips() {
     // fall back to array index for older messages without citationNumber.
     const citation =
       citations.find((c) => c.citationNumber === globalN) ?? citations[idx]
-    const text = citation?.text
+    const text = citation?.text && /\.pdf$/i.test(citation.fileName)
+      ? normalizePdfText(citation.text)
+      : citation?.text
     if (!text) return
     createTooltip(
       btn,
