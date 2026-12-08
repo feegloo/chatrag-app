@@ -33,6 +33,8 @@ from typing import Literal
 
 import fitz
 
+from .pdf_text import extract_native_pdf_page
+
 from .chunkers import Chunk
 from .extractors import _reflow_pdf_text, _sanitize_text, ocr_pdf_page, page_needs_ocr
 
@@ -209,7 +211,7 @@ def process_pdf_streaming(
             page_nr = page_idx + 1
             try:
                 page = doc[page_idx]
-                raw = (page.get_text() or "").strip()
+                raw = extract_native_pdf_page(page).strip()
                 native_text = _sanitize_text(
                     f"# Page {page_nr}\n\n{_reflow_pdf_text(raw)}"
                 )

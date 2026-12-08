@@ -28,6 +28,8 @@ from pathlib import Path
 
 import fitz  # PyMuPDF
 
+from .pdf_text import extract_native_pdf_page
+
 from .chunkers import Chunk, split_into_chunks
 from .extractors import (
     IMAGE_EXTENSIONS,
@@ -137,7 +139,7 @@ class FileProcessingResult:
 def _extract_page_text(doc: fitz.Document, page_idx: int) -> str:
     """Extract and reflow text from a single PDF page."""
     page = doc[page_idx]
-    raw = page.get_text() or ""
+    raw = extract_native_pdf_page(page)
     reflowed = _reflow_pdf_text(raw.strip())
     return _sanitize_text(f"# Page {page_idx + 1}\n\n{reflowed}")
 

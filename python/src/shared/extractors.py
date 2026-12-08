@@ -20,10 +20,9 @@ import fitz  # pymupdf – C wrapper around MuPDF, already the fastest option
 import pandas as pd
 from openai import OpenAI
 from PIL import Image
-from pypdf import PdfReader
 
 from .config import get_settings
-from .pdf_text import normalize_pdf_text
+from .pdf_text import normalize_pdf_text, extract_native_pdf_page
 from .llm_instrument import traced_openai_call
 
 logger = logging.getLogger(__name__)
@@ -87,12 +86,11 @@ def _reflow_pdf_text(raw: str) -> str:
 
 
 def extract_pdf(path: Path) -> str:
-    reader = PdfReader(str(path))
     parts: list[str] = []
-    for page_number, page in enumerate(reader.pages, start=1):
-        text = page.extract_text() or ""
-        text = _reflow_pdf_text(text.strip())
-        parts.append(f"# Page {page_number}\n\n{text}")
+    with fitz.open(str(path)) as document:
+        for page_number, page in enumerate(document, start=1):
+            text = _reflow_pdf_text(extract_native_pdf_page(page).strip())
+            parts.append(f"# Page {page_number}\n\n{text}")
     result = "\n\n".join(parts).strip()
     return _sanitize_text(result)
 
@@ -127,11 +125,11 @@ def _render_pdf_page_to_png(pdf_path: str, page_idx: int, *, dpi: int = 200) -> 
 
 def _extract_pdf_text_by_page(pdf_path: Path) -> list[str]:
     """Extract sanitized text for each page from a PDF file."""
-    reader = PdfReader(str(pdf_path))
     page_texts: list[str] = []
-    for page in reader.pages:
-        text = page.extract_text() or ""
-        page_texts.append(_sanitize_text(_reflow_pdf_text(text.strip())))
+    with fitz.open(str(pdf_path)) as document:
+        for page in document:
+            text = extract_native_pdf_page(page)
+            page_texts.append(_sanitize_text(_reflow_pdf_text(text.strip())))
     return page_texts
 
 
