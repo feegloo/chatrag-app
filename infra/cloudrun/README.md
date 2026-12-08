@@ -1,92 +1,52 @@
-# Deploy to Google Cloud Run
+# ChatRAG production on Google Cloud
 
-## Quickstart (fastest path to live demo)
+## Current architecture
 
-```bash
-# 1. Set your secrets
-export GCP_PROJECT_ID=your-gcp-project-id
-export OPENAI_API_KEY=sk-...
-export CHROMA_API_KEY=ck-...
+The production project is `chatbotqa-app` in `europe-west1`.
 
-# 2. Run the deploy script
-./infra/cloudrun/deploy-gcp.sh
-```
+| Component | Purpose | Idle behaviour |
+| --- | --- | --- |
+| Firebase Hosting | Static HTML, JavaScript, CSS, custom domain and HTTPS | Serves the UI while the backend sleeps |
+| Cloud Run `chatrag` | Application API | Minimum instances 0 |
+| Cloud Run `chatrag-lifecycle` | HTTP wake endpoint and authenticated idle callback | Minimum instances 0, request-based CPU |
+| Cloud SQL `chatrag-db-instance` | PostgreSQL and pgvector | Activation policy `NEVER` after inactivity |
+| Cloud Run Job `chatrag-index-on-demand` | Document indexing | Executes on demand, no idle worker |
+| Cloud Tasks queue `chatrag-idle` | Delayed idle callbacks | Tasks are created after wake, no permanent polling |
+| Cloud Storage | Uploaded files and lifecycle state | Retained storage is billed |
 
-The script will:
+The former HTTPS load balancer and its reserved public IP were removed. The old `chatrag-cloudsql-idle` Scheduler job is paused. The legacy worker pool and upload service are disabled; they are not required for the current upload and indexing path.
 
-1. Install `gcloud` CLI + Docker if missing
-2. Enable required GCP APIs
-3. Create a Cloud SQL PostgreSQL instance (db-f1-micro, ~$7/mo)
-4. Build & push the Docker image to GCR
-5. Deploy to Cloud Run (auto-scales 0→3 instances)
-6. Deploy Cloud Function `chatrag-upload` (upload proxy to `/api/upload`)
-7. Print live URLs
+## Wake and sleep
 
-## Cloud Function env config
+The frontend immediately renders from Firebase and calls `POST /api/lifecycle/wake`. Firebase routes this endpoint to the lifecycle service. The controller starts Cloud SQL if necessary and checks the backend readiness endpoint. Cloud Run starts when requested. The frontend displays initialization progress and waits before database-dependent operations. A fully stopped Cloud SQL instance can take several minutes to start.
 
-`./deploy` now also deploys `cloud-function/`.
+Wake requests also schedule a deduplicated Cloud Tasks callback. The callback checks the last real backend activity and active request leases. If work is ongoing, it schedules a later check. Active or recently completed indexing executions prevent shutdown. After at least 30 minutes of inactivity, the controller requests SQL activation policy `NEVER`. The task chain ends when SQL is stopped or stopping. There is no minute-by-minute wake polling in Cloud Scheduler.
 
-Optional overrides file:
+Lifecycle state uses generation-conditional writes in `lifecycle/activity.json` in the existing application bucket. Idle callbacks require the configured bearer token. CORS controls browser access; it does not authenticate callers.
 
-- copy `cloud-function/.env.gcp.example` to `cloud-function/.env.gcp`
-- tune values for function name/region and CORS origins
+Relevant source files are `backend/src/lifecycle.ts`, `frontend/src/backendLifecycle.ts`, and `firebase.json`.
 
-To skip function deployment for one run:
+## Costs and verification
 
-```bash
-DEPLOY_CLOUD_FUNCTION=false ./deploy
-```
+Scale-to-zero does not mean a zero bill. Stopped Cloud SQL retains its disk and backups. Cloud Storage, image storage, Firebase traffic, task operations and actual execution can also incur charges. Use Cloud Billing for actual charges rather than the old flat monthly estimate.
 
-## Files
-
-| File              | Purpose                                                          |
-| ----------------- | ---------------------------------------------------------------- |
-| `deploy-gcp.sh`   | One-command deploy script for macOS                              |
-| `cloudbuild.yaml` | Cloud Build CI/CD pipeline (optional)                            |
-| `service.yaml`    | Cloud Run service definition (for `gcloud run services replace`) |
-
-## Approximate monthly cost (low traffic demo)
-
-| Service                     | Cost                         |
-| --------------------------- | ---------------------------- |
-| Cloud Run (0 min instances) | ~$0 idle, ~$0.50/1M requests |
-| Cloud SQL (db-f1-micro)     | ~$7/mo                       |
-| ChromaDB Cloud              | Free tier                    |
-| **Total**                   | **~$7/mo idle**              |
-
-## Map domain: chatrag.app
+Inspect SQL without opening the application or waking it:
 
 ```bash
-# 1. Create domain mapping in Cloud Run
-gcloud run domain-mappings create \
-  --service=chatrag \
-  --region=europe-west1 \
-  --domain=chatrag.app
+gcloud sql instances describe chatrag-db-instance \
+  --project=chatbotqa-app \
+  --format='yaml(state,settings.activationPolicy)'
 
-# 2. It will show DNS records needed. Go to GoDaddy → DNS Management for chatrag.app
+gcloud run services describe chatrag \
+  --project=chatbotqa-app --region=europe-west1 \
+  --format='yaml(spec.template.metadata.annotations,status.latestReadyRevisionName)'
 
-# 3. Add the records:
-#    Type: A     Name: @    Value: <IP from gcloud output>
-#    Type: AAAA  Name: @    Value: <IPv6 from gcloud output>
-#    Type: CNAME Name: www  Value: ghs.googlehosted.com.
-
-# 4. Wait for DNS propagation (5-30 min), then verify:
-gcloud run domain-mappings describe --domain=chatrag.app --region=europe-west1
+gcloud tasks queues describe chatrag-idle \
+  --project=chatbotqa-app --location=europe-west1
 ```
 
-Cloud Run provides free managed SSL for custom domains.
+A fully stopped database reports `state: STOPPED` and `activationPolicy: NEVER`. Check indexing job executions before deliberately stopping a database that is in use.
 
-## Conversation URLs
+## Deployment
 
-After deployment, conversations work at:
-
-```
-https://chatrag.app/c/742a8554-5660-4418-b8bd-d0b4ef089180
-```
-
-## Notes
-
-- Cloud Run is simple for demos and shareable links.
-- Root route `/` serves the upload page.
-- Dynamic routes like `/c/:conversationId` work behind a single frontend app.
-- Use Cloud SQL for PostgreSQL, Cloud Storage for files (once off disk), and a VM or container service for Chroma in HTTP mode.
+`infra/cloudrun/deploy-gcp.sh` is the general provisioning and deployment script. Review its settings before using it on the existing production project. Historical options can provision a load balancer, worker pool or upload function and are not a description of the current production setup. Firebase Hosting configuration and the lifecycle service must be preserved during deployment. A backend image deployment does not automatically update the separately deployed lifecycle controller.
