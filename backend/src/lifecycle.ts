@@ -9,11 +9,62 @@ const leaseMs = 31 * 60 * 1000
 const bucket = process.env.LIFECYCLE_BUCKET
 const sqlInstance = process.env.LIFECYCLE_SQL_INSTANCE
 const idleToken = process.env.LIFECYCLE_IDLE_TOKEN
-const statePath = 'lifecycle/activity.json'
+const statePath = process.env.LIFECYCLE_STATE_PATH || 'lifecycle/activity.json'
 const controller = process.env.LIFECYCLE_CONTROLLER === 'true'
 const enabled = Boolean(bucket && (!controller || (sqlInstance && idleToken)))
 const storage = new Storage()
 const indexingJob = process.env.INDEXING_RUN_JOB
+
+const tasksQueue = process.env.LIFECYCLE_TASKS_QUEUE
+const tasksTarget = process.env.LIFECYCLE_TASKS_TARGET
+const scheduledWakeWindows = new Set<number>()
+
+async function scheduleIdleCheck(at: number, key: string) {
+  if (!tasksQueue) return
+  if (!tasksTarget || !idleToken) throw new Error('Idle task target is not configured')
+  const accessToken = await storage.authClient.getAccessToken()
+  const id = createHash('sha256').update(key).digest('hex')
+  const response = await fetch(`https://cloudtasks.googleapis.com/v2/${tasksQueue}/tasks`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ task: {
+      name: `${tasksQueue}/tasks/idle-${id}`,
+      scheduleTime: new Date(at).toISOString(),
+      dispatchDeadline: '60s',
+      httpRequest: {
+        httpMethod: 'POST',
+        url: tasksTarget,
+        headers: { Authorization: `Bearer ${idleToken}` },
+      },
+    } }),
+    signal: AbortSignal.timeout(10_000),
+  })
+  // Deterministic names make repeated wake requests and retried deliveries safe.
+  if (!response.ok && response.status !== 409) {
+    throw new Error(`Could not schedule idle check (${response.status})`)
+  }
+}
+
+async function ensureWakeIdleCheck() {
+  if (!tasksQueue) return
+  const window = Math.floor(Date.now() / idleMs)
+  if (scheduledWakeWindows.has(window)) return
+  await scheduleIdleCheck((window + 1) * idleMs, `wake-${window}`)
+  scheduledWakeWindows.clear()
+  scheduledWakeWindows.add(window)
+}
+
+async function rescheduleIdleCheck() {
+  if (!tasksQueue) return
+  const due = await updateActivity((state, now) => Math.max(
+    state.lastActiveAt + idleMs,
+    state.stopLockUntil,
+    ...Object.values(state.leases),
+    now + 5 * 60 * 1000,
+  ))
+  const roundedDue = Math.ceil(due / 60_000) * 60_000
+  await scheduleIdleCheck(roundedDue, `recheck-${roundedDue}`)
+}
 
 type Activity = {
   lastActiveAt: number
@@ -80,6 +131,7 @@ async function wakeDatabase() {
     state.lastActiveAt = now
     return state.stopLockUntil > now
   })
+  await ensureWakeIdleCheck()
   if (stopped) return false
 
   const response = await sqlRequest('GET')
@@ -198,7 +250,9 @@ export async function lifecycleMiddleware(ctx: Context, next: Next) {
       ctx.status = 401
       return
     }
-    ctx.body = { stopped: await stopIdleDatabase() }
+    const stopped = await stopIdleDatabase()
+    if (!stopped) await rescheduleIdleCheck()
+    ctx.body = { stopped }
     return
   }
   if (controller) return next()

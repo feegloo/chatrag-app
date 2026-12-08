@@ -23,6 +23,7 @@ from PIL import Image
 from pypdf import PdfReader
 
 from .config import get_settings
+from .pdf_text import normalize_pdf_text
 from .llm_instrument import traced_openai_call
 
 logger = logging.getLogger(__name__)
@@ -75,7 +76,7 @@ def _reflow_pdf_text(raw: str) -> str:
     All other single newlines are treated as soft wraps from the PDF layout
     and joined with a space.
     """
-    paragraphs = raw.split("\n\n")
+    paragraphs = normalize_pdf_text(raw).split("\n\n")
     reflowed: list[str] = []
     for para in paragraphs:
         # Join all lines within a paragraph into one continuous string
