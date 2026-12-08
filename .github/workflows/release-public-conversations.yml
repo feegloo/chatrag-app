@@ -1,0 +1,125 @@
+name: Release public conversation access
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/release-public-conversations.yml']
+permissions:
+  contents: write
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+env:
+  CANDIDATE: 809014ad9cb42aca3022ad27ceede3759252d40f
+  EXPECTED_MAIN: d19867b0d82611fda90d94627213d6252bc1630c
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: docker/setup-buildx-action@v3
+      - name: Request normal application wake once
+        run: |
+          curl -fsS --max-time 90 --request POST -H 'Content-Type: application/json' --data '{}' https://chatrag.app/api/lifecycle/wake -o "$RUNNER_TEMP/wake.json"
+          jq '{ready,state}' "$RUNNER_TEMP/wake.json"
+      - name: Build candidate backend image
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud auth configure-docker gcr.io --quiet
+          docker buildx build --platform linux/amd64 --tag "gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE" --cache-from type=gha --cache-to type=gha,mode=max --push .
+      - name: Build matching frontend
+        working-directory: frontend
+        env:
+          VITE_BACKEND_LIFECYCLE: 'true'
+          VITE_LIFECYCLE_BASE_URL: /api
+          VITE_API_BASE_URL: https://chatrag-533524623308.europe-west1.run.app/api
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
+          VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
+        run: |
+          npm ci
+          npm run check
+          npm run build
+      - name: Wait for database and apply private default migration
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+        run: |
+          ready=false
+          for attempt in {1..90}; do
+            if curl -fsS --max-time 15 https://chatrag-533524623308.europe-west1.run.app/api/lifecycle/ready | jq -e '.ready==true' >/dev/null; then ready=true; break; fi
+            sleep 10
+          done
+          [[ "$ready" == true ]]
+          umask 077
+          python3 - <<'PY'
+          import json,os
+          json.dump({'DATABASE_URL':os.environ['DATABASE_URL'],'GCS_BUCKET':os.environ.get('GCS_BUCKET') or 'chatrag-storage-'+os.environ['PROJECT_ID'],'SMOKE_ACTION':'migrate'},open(os.environ['RUNNER_TEMP']+'/visibility-env.json','w'))
+          PY
+          code="$(base64 -w0 .github/scripts/public-visibility-smoke.mjs)"
+          gcloud run jobs deploy chatrag-public-visibility-check --project "$PROJECT_ID" --region europe-west1 \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE" --network default --subnet default --vpc-egress private-ranges-only \
+            --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 8m --env-vars-file "$RUNNER_TEMP/visibility-env.json" \
+            --command node --args "^@^--input-type=module@--eval@await import('data:text/javascript;base64,$code')" --quiet
+          gcloud run jobs execute chatrag-public-visibility-check --project "$PROJECT_ID" --region europe-west1 --wait
+          gcloud storage cat "gs://${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}/lifecycle/diagnostics/public-visibility-migrate.json" | jq -e '.success==true'
+      - name: Stage backend and verify real public guest prompt
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_MAIN" ]]
+          args=(--project "$PROJECT_ID" --region europe-west1 --quiet)
+          old_revision="$(gcloud run services describe chatrag "${args[@]}" --format=json | jq -er '.status.traffic[] | select(.percent==100) | .revisionName')"
+          echo "$old_revision" > "$RUNNER_TEMP/visibility-old-backend"
+          gcloud run deploy chatrag "${args[@]}" --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE" --no-traffic --tag public-check
+          metadata="$(gcloud run services describe chatrag "${args[@]}" --format=json)"
+          url="$(jq -er '.status.traffic[] | select(.tag=="public-check") | .url' <<<"$metadata")"
+          revision="$(jq -er '.status.traffic[] | select(.tag=="public-check") | .revisionName' <<<"$metadata")"
+          echo "$revision" > "$RUNNER_TEMP/visibility-new-backend"
+          curl -fsS --max-time 60 "$url/api/lifecycle/ready" | jq -e '.ready==true'
+          python3 - "$url" <<'PY'
+          import json,os,sys
+          path=os.environ['RUNNER_TEMP']+'/visibility-env.json'
+          data=json.load(open(path));data.update(SMOKE_ACTION='smoke',SMOKE_URL=sys.argv[1])
+          json.dump(data,open(path,'w'))
+          PY
+          gcloud run jobs update chatrag-public-visibility-check "${args[@]}" --env-vars-file "$RUNNER_TEMP/visibility-env.json"
+          gcloud run jobs execute chatrag-public-visibility-check "${args[@]}" --wait
+          gcloud storage cat "gs://${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}/lifecycle/diagnostics/public-visibility-smoke.json" | tee "$RUNNER_TEMP/visibility-proof.json" | jq -e '.success==true and .fixtureCleaned==true'
+      - name: Release verified backend and frontend
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_MAIN" ]]
+          args=(--project "$PROJECT_ID" --region europe-west1 --quiet)
+          old_revision="$(cat "$RUNNER_TEMP/visibility-old-backend")"
+          revision="$(cat "$RUNNER_TEMP/visibility-new-backend")"
+          rollback() { gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$old_revision=100"; }
+          trap rollback ERR
+          gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$revision=100"
+          curl -fsS --max-time 30 https://chatrag-533524623308.europe-west1.run.app/health | jq -e '.ok==true'
+          npx --yes firebase-tools@15.38.1 deploy --only hosting --project "$PROJECT_ID" --non-interactive
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$CANDIDATE" --jq .object.sha
+          gcloud run services update-traffic chatrag "${args[@]}" --to-latest --remove-tags public-check
+          trap - ERR
+      - name: Remove temporary diagnostic job
+        if: always()
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: gcloud run jobs delete chatrag-public-visibility-check --project "$PROJECT_ID" --region europe-west1 --quiet || true
