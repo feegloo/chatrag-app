@@ -5,7 +5,10 @@
       <span class="conv-nav-new-label">+ New chat</span>
     </router-link>
 
-    <div class="conv-nav-list">
+    <div class="conv-nav-list" :aria-busy="loading">
+      <div v-if="loading" class="conv-nav-loading" role="status" aria-label="Loading conversations">
+        <span class="indexing-spinner" aria-hidden="true"></span>
+      </div>
       <router-link
         v-for="conv in visibleConversations"
         :key="conv.conversationId"

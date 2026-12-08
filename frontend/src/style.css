@@ -2388,3 +2388,10 @@ h3 {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
+.conv-nav-loading {
+  display: flex;
+  justify-content: center;
+  padding: 14px;
+  color: #a78bfa;
+}
