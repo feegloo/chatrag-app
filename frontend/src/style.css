@@ -2381,3 +2381,10 @@ h3 {
   opacity: 1;
   transform: translateY(0);
 }
+
+/* Keep the complete source available for comparison with the PDF selection. */
+.citation-source-tooltip .v-popper__inner {
+  max-height: min(60vh, 480px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

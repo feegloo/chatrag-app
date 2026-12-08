@@ -193,12 +193,6 @@ async function restoreChecklistState() {
 // citation change.
 const rootEl = ref<HTMLElement | null>(null)
 const tooltipTargets: HTMLElement[] = []
-const MAX_TOOLTIP_LENGTH = 600
-
-function truncate(text: string, max: number) {
-  return text.length <= max ? text : text.slice(0, max) + '…'
-}
-
 function cleanupTooltips() {
   for (const el of tooltipTargets) {
     try {
@@ -229,8 +223,11 @@ function setupTooltips() {
     createTooltip(
       btn,
       {
-        content: truncate(text, MAX_TOOLTIP_LENGTH),
-        delay: { show: 750, hide: 0 },
+        content: text,
+        html: false,
+        popperClass: 'citation-source-tooltip',
+        popperTriggers: ['hover'],
+        delay: { show: 750, hide: 150 },
         themes: ['tooltip'],
       },
       false,

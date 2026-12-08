@@ -78,7 +78,8 @@ async function navigateAfterLoad() {
     // Restrict to the cited page (0-based) — faster than scanning the whole doc
     // and avoids highlighting the same phrase on unrelated pages.
     const matches = phrase ? await viewer.search(phrase, {
-      fuzzy: true,
+      fuzzy: false,
+      caseSensitive: true,
       pageRange: [page - 1, page - 1],
     }) : []
     if (matches.length > 0) {

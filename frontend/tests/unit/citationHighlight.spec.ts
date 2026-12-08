@@ -19,4 +19,14 @@ describe('PDF citation highlighting', () => {
   it('rejects short accidental matches', () => {
     expect(findCitationHighlight('Wokulski', 'Wokulski mieszkał w Warszawie.')).toBe('')
   })
+  it('does not highlight a shared prefix of a different word', () => {
+    const shared = 'Panna Izabela odłożyła książkę na stolik '
+    expect(findCitationHighlight(shared + 'malowanie', shared + 'malutki')).toBe(shared.trim())
+  })
+  it('uses the PDF substring even when its text layer drops legacy letters', () => {
+    const citation = 'Z całej jego figury przeglądała niezmierna siła oraz poczucie zdrowia'
+    const page = 'Z całe ego ﬁgury przeglądała niezmierna siła oraz poczucie zdrowia '
+    expect(findCitationHighlight(citation, page)).toBe(page.slice(0, -2))
+  })
+
 })
