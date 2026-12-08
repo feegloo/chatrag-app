@@ -1,0 +1,84 @@
+name: Verify delayed idle reaches stopped SQL
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/verify-delayed-idle.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    steps:
+      - name: Require the successful queue migration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ((attempt=0;attempt<80;attempt++)); do
+            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48055316612" --jq '[.status,.conclusion] | join(" ")')"
+            case "$result" in
+              "completed success") exit 0 ;;
+              "completed "*) echo "::error::Migration did not succeed."; exit 1 ;;
+            esac
+            sleep 20
+          done
+          exit 1
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Wait for real inactivity without requesting the application
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          deadline=$((SECONDS+80*60))
+          while ((SECONDS<deadline)); do
+            activity="$(gcloud storage cat "gs://chatrag-storage-$PROJECT_ID/lifecycle/activity.json")"
+            last_active="$(jq -er '.lastActiveAt / 1000 | floor' <<<"$activity")"
+            active_leases="$(jq '[.leases[]? | select(. > now * 1000)] | length' <<<"$activity")"
+            if (( $(date +%s)-last_active >= 32*60 )) && [[ "$active_leases" == 0 ]]; then
+              echo "The application is past its idle window."
+              exit 0
+            fi
+            sleep 50
+          done
+          echo "::error::Activity prevented a natural idle window."
+          exit 1
+      - name: Verify the database state and paused polling through Google APIs
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          script="$(cat <<'JS'
+          import {Storage} from '@google-cloud/storage'
+          const storage=new Storage()
+          const auth=storage.authClient
+          const project=await auth.getProjectId()
+          const headers={Authorization:`Bearer ${await auth.getAccessToken()}`}
+          async function get(url) {
+            const response=await fetch(url,{headers,signal:AbortSignal.timeout(20000)})
+            const data=await response.json()
+            if(!response.ok) throw new Error(JSON.stringify(data.error))
+            return data
+          }
+          const sql=await get(`https://sqladmin.googleapis.com/sql/v1beta4/projects/${project}/instances/chatrag-db-instance`)
+          const scheduler=await get(`https://cloudscheduler.googleapis.com/v1/projects/${project}/locations/europe-west1/jobs/chatrag-cloudsql-idle`)
+          const taskData=await get(`https://cloudtasks.googleapis.com/v2/projects/${project}/locations/europe-west1/queues/chatrag-idle/tasks?pageSize=1000`)
+          const [activity]=await storage.bucket(`chatrag-storage-${project}`).file('lifecycle/activity.json').download()
+          const state=JSON.parse(activity)
+          const result={observedAt:new Date().toISOString(),sqlState:sql.state,activationPolicy:sql.settings?.activationPolicy,schedulerState:scheduler.state,lastActiveAt:new Date(state.lastActiveAt).toISOString(),pendingIdleTasks:(taskData.tasks??[]).map(x=>({scheduleTime:x.scheduleTime,dispatchCount:x.dispatchCount,lastAttempt:x.lastAttempt?.responseStatus}))}
+          await storage.bucket(`chatrag-storage-${project}`).file('lifecycle/delayed-idle-proof.json').save(JSON.stringify(result))
+          JS
+          )"
+          gcloud run jobs deploy chatrag-sleep-check --project "$PROJECT_ID" --region europe-west1 \
+            --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:6eb6d040ce129e1562c7279df724a7b974163bd1" \
+            --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 2m --clear-env-vars \
+            --command node --args "^~^--input-type=module~--eval~$script" --quiet
+          for ((attempt=0;attempt<8;attempt++)); do
+            gcloud run jobs execute chatrag-sleep-check --project "$PROJECT_ID" --region europe-west1 --wait
+            result="$(gcloud storage cat "gs://chatrag-storage-$PROJECT_ID/lifecycle/delayed-idle-proof.json")"
+            echo "$result" | jq .
+            if jq -e '.sqlState=="STOPPED" and .activationPolicy=="NEVER" and .schedulerState=="PAUSED"' <<<"$result"; then exit 0; fi
+            sleep 50
+          done
+          exit 1
