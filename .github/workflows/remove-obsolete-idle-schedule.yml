@@ -4,7 +4,7 @@ on:
     branches: [chatrag-cost-runtime]
     paths: ['.github/workflows/remove-obsolete-idle-schedule.yml']
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   cleanup:
@@ -63,3 +63,19 @@ jobs:
             --command node --args "^~^--input-type=module~--eval~$script" --quiet
           gcloud run jobs execute chatrag-remove-old-idle-schedule --project "$PROJECT_ID" --region europe-west1 --wait
           gcloud storage cat "gs://chatrag-storage-$PROJECT_ID/lifecycle/scheduler-removed.json" | jq -e '.schedulerState=="DELETED"'
+      - name: Record the verified scheduler removal in production documentation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/contents/infra/cloudrun/README.md?ref=main" > "$RUNNER_TEMP/readme.json"
+          python3 - <<'PY'
+          import base64,json,os
+          directory=os.environ['RUNNER_TEMP']
+          data=json.load(open(directory+'/readme.json'))
+          old=base64.b64decode(data['content']).decode()
+          new=old.replace('The old `chatrag-cloudsql-idle` Scheduler job is paused.','The old `chatrag-cloudsql-idle` Scheduler job has been removed.')
+          if new==old:
+            raise RuntimeError('Expected documented paused scheduler before cleanup')
+          json.dump({'message':'docs: record verified legacy scheduler removal [skip ci]','sha':data['sha'],'branch':'main','content':base64.b64encode(new.encode()).decode()},open(directory+'/readme-update.json','w'))
+          PY
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/infra/cloudrun/README.md" --input "$RUNNER_TEMP/readme-update.json" --jq .commit.sha
