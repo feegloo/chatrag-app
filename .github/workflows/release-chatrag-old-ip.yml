@@ -1,0 +1,34 @@
+name: Release unused ChatRAG public IP
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/release-chatrag-old-ip.yml']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify the old address is unused and release it
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          old_ip=136.82.107.0
+          for domain in chatrag.app www.chatrag.app; do
+            records="$(dig +short "$domain" A)"
+            if grep -Fx "$old_ip" <<<"$records"; then
+              echo "::error::Domain still references the old IP."
+              exit 1
+            fi
+            echo "$domain resolves to $records"
+          done
+          gcloud compute addresses describe chatrag-lb-ip --global --project "$PROJECT_ID" --format=json > "$RUNNER_TEMP/old-ip.json"
+          jq -e --arg ip "$old_ip" '.address == $ip and .addressType == "EXTERNAL" and .status == "RESERVED" and ((.users // []) | length == 0)' "$RUNNER_TEMP/old-ip.json"
+          gcloud compute addresses delete chatrag-lb-ip --global --project "$PROJECT_ID" --quiet
+          gcloud compute addresses list --project "$PROJECT_ID" --format=json |
+            jq -e --arg ip "$old_ip" 'all(.[]; .address != $ip)'
