@@ -26,6 +26,19 @@ describe('conversation list loading indicator', () => {
     await flushPromises()
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Lalka')
+
+    // Refreshing an already populated sidebar must keep the list without a spinner.
+    let resolveRefresh!: (value: unknown[]) => void
+    vi.mocked(listMyConversations).mockReturnValue(new Promise(resolve => { resolveRefresh = resolve }) as never)
+    window.dispatchEvent(new Event('conversation-updated'))
+    await nextTick()
+    expect(wrapper.find('.conv-nav-list').attributes('aria-busy')).toBe('true')
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Lalka')
+    resolveRefresh([{ conversationId:'example',displayName:'Lalka',status:'ready',fileNames:[] }])
+    await flushPromises()
+    expect(wrapper.find('.conv-nav-list').attributes('aria-busy')).toBe('false')
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
     wrapper.unmount()
     vi.unstubAllGlobals()
   })
