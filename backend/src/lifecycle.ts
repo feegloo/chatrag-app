@@ -23,7 +23,7 @@ async function scheduleIdleCheck(at: number, key: string) {
   if (!tasksQueue) return
   if (!tasksTarget || !idleToken) throw new Error('Idle task target is not configured')
   const accessToken = await storage.authClient.getAccessToken()
-  const id = createHash('sha256').update(key).digest('hex')
+  const id = createHash('sha256').update(`${tasksTarget}\n${statePath}\n${key}`).digest('hex')
   const response = await fetch(`https://cloudtasks.googleapis.com/v2/${tasksQueue}/tasks`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
