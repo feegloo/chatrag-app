@@ -5,14 +5,28 @@ on:
     paths: ['.github/workflows/release-wake-route.yml']
 permissions:
   contents: write
-concurrency:
-  group: chatrag-runtime-production
-  cancel-in-progress: false
+  actions: write
 env:
-  CANDIDATE: 9499f20c24a883740c1a4361c344021f3c63fef8
+  CANDIDATE: fbf4c65851b6bfcf45a7c60e48f2aba2a4170cf4
   EXPECTED_MAIN: 809014ad9cb42aca3022ad27ceede3759252d40f
 jobs:
+  cancel_previous_attempt:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel only the superseded wake-route test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          old_run=48281654586
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old_run" --jq .head_sha)" == beb8c118021b8a78067ef69b0ffdfe8c5f16dfd1 ]]
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old_run" --jq .status)" != completed ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$old_run/cancel"
+          fi
   release:
+    needs: cancel_previous_attempt
+    concurrency:
+      group: chatrag-runtime-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -78,8 +92,14 @@ jobs:
           jq -er '.status.traffic[] | select(.tag=="wake-cutover") | .revisionName' <<<"$meta" > "$RUNNER_TEMP/controller-candidate"
           [[ "$(curl -sS --max-time 60 --request POST -o /dev/null -w '%{http_code}' "$controller/api/lifecycle/wake")" == 410 ]]
           [[ "$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "$controller/api/wake")" == 405 ]]
-          code="$(curl -sS --max-time 60 --request POST -o "$RUNNER_TEMP/wake-response.json" -w '%{http_code}' "$controller/api/wake")"
-          [[ "$code" == 200 || "$code" == 202 ]]
+          accepted=false
+          for attempt in {1..30}; do
+            code="$(curl -sS --max-time 60 --request POST -o "$RUNNER_TEMP/wake-response.json" -w '%{http_code}' "$controller/api/wake")"
+            if [[ "$code" == 200 || "$code" == 202 ]]; then accepted=true; break; fi
+            [[ "$code" == 503 ]]
+            sleep 6
+          done
+          [[ "$accepted" == true ]]
           jq -e 'has("ready")' "$RUNNER_TEMP/wake-response.json"
           ready=false
           for attempt in {1..90}; do
