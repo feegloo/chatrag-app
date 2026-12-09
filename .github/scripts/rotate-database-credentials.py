@@ -214,7 +214,7 @@ try:
             data = request(job['name'] + '/executions?pageSize=100')
             if data.get('nextPageToken') or any(not item.get('completionTime') for item in data.get('executions', [])):
                 raise RuntimeError('Active or unreviewed job executions prevent safe password rotation')
-        state = {'oldUrl': old, 'main': main, 'resources': chosen, 'bucket': env(main).get('GCS_BUCKET') or os.environ.get('GCS_BUCKET'), 'rotationAttempted': False, 'committed': False, 'rollbackFailed': False, 'jobCreated': bool(existing_rotation)}
+        state = {'oldUrl': old, 'main': main, 'resources': chosen, 'bucket': env(main).get('GCS_BUCKET') or os.environ.get('GCS_BUCKET'), 'rotationAttempted': False, 'committed': False, 'rollbackFailed': False, 'jobCreated': bool(existing_rotation), 'adoptedRecovery': bool(existing_rotation)}
         if not state['bucket']:
             raise RuntimeError('Missing proof storage bucket')
         save(state)
@@ -319,7 +319,7 @@ try:
     elif PHASE == 'cleanup':
         if STATE_FILE.exists():
             state = load()
-            if state.get('jobCreated') and not state.get('rollbackFailed'):
+            if state.get('jobCreated') and not state.get('rollbackFailed') and (not state.get('adoptedRecovery') or state.get('committed') or state.get('rollbackVerified')):
                 gcloud('run', 'jobs', 'delete', JOB)
                 note('Temporary credential rotation job removed')
             if state.get('rollbackVerified'):
