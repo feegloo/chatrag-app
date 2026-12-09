@@ -1,0 +1,63 @@
+name: Inspect ChatRAG database rotation targets
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/inspect-database-rotation.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read connection targets and active executions without connecting to SQL
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          SECRET_DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          python3 - <<'PY'
+          import json,os,subprocess,urllib.request,urllib.error,urllib.parse
+          token=subprocess.check_output(['gcloud','auth','print-access-token'],text=True).strip()
+          project=os.environ['PROJECT_ID']
+          root='https://run.googleapis.com/v2/projects/'+project+'/locations/europe-west1'
+          errors=[]
+          def get(path):
+            try:
+              with urllib.request.urlopen(urllib.request.Request(root+path,headers={'Authorization':'Bearer '+token}),timeout=30) as response: return json.load(response)
+            except urllib.error.HTTPError as error:
+              errors.append({'resource':path.split('?')[0],'httpStatus':error.code});return {}
+          def collection(path,key):
+            result=[];page=''
+            while True:
+              data=get(path+('?pageToken='+urllib.parse.quote(page,safe='') if page else ''))
+              result.extend(data.get(key,[]));page=data.get('nextPageToken','')
+              if not page:return result
+          def db_url(resource):
+            for container in resource.get('template',{}).get('containers',[]):
+              for entry in container.get('env',[]):
+                if entry.get('name')=='DATABASE_URL': return entry.get('value')
+            return None
+          def target(url):
+            if not url:return None
+            value=urllib.parse.urlsplit(url)
+            return {'host':value.hostname,'port':value.port or 5432,'database':urllib.parse.unquote(value.path.lstrip('/')),'username':urllib.parse.unquote(value.username or '')}
+          services=collection('/services','services')
+          main=next(s for s in services if s['name'].endswith('/services/chatrag'))
+          current=db_url(main)
+          if not current: raise SystemExit('Main service DATABASE_URL is not a literal environment value; no changes made')
+          desired=target(current)
+          jobs=collection('/jobs','jobs')
+          pools=collection('/workerPools','workerPools')
+          matches=lambda item:target(db_url(item))==desired
+          selected_jobs=[j for j in jobs if matches(j)]
+          active=[]
+          for job in selected_jobs:
+            path='/jobs/'+job['name'].rsplit('/',1)[1]+'/executions'
+            executions=collection(path,'executions')
+            active.extend(e['name'].rsplit('/',1)[1] for e in executions if not e.get('completionTime'))
+          print(json.dumps({'observedAt':__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(),'target':desired,'githubSecretMatchesCurrentRuntime':os.environ.get('SECRET_DATABASE_URL')==current,'servicesUsingTarget':[s['name'].rsplit('/',1)[1] for s in services if matches(s)],'jobsUsingTarget':[j['name'].rsplit('/',1)[1] for j in selected_jobs],'workerPoolsUsingTarget':[p['name'].rsplit('/',1)[1] for p in pools if matches(p)],'activeExecutions':active,'readErrors':errors}))
+          PY
