@@ -152,6 +152,11 @@ def update_service(resource, url, suffix):
     note('Updated database credential in service ' + name)
 
 def update_other(resource, kind, url):
+    if kind == 'jobs':
+        name = resource['name'].rsplit('/', 1)[1]
+        gcloud('run', 'jobs', 'update', name, flags({'DATABASE_URL': url}, 'job-' + name))
+        note('Updated database credential in job ' + name)
+        return
     containers = copy.deepcopy(template(resource)['containers'])
     for container in containers:
         for entry in container.get('env', []):
