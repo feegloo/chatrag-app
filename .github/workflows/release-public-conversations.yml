@@ -1,4 +1,4 @@
-name: Release public conversation access
+name: Release token protected public conversation links
 on:
   push:
     branches: [chatrag-cost-runtime]
@@ -9,8 +9,8 @@ concurrency:
   group: chatrag-runtime-production
   cancel-in-progress: false
 env:
-  CANDIDATE: 809014ad9cb42aca3022ad27ceede3759252d40f
-  EXPECTED_MAIN: d19867b0d82611fda90d94627213d6252bc1630c
+  CANDIDATE: caef595e8f7291de13d32fdf35a60cca7f59cc97
+  EXPECTED_MAIN: fbf4c65851b6bfcf45a7c60e48f2aba2a4170cf4
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -32,8 +32,15 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - name: Request normal application wake once
         run: |
-          curl -fsS --max-time 90 --request POST -H 'Content-Type: application/json' --data '{}' https://chatrag.app/api/lifecycle/wake -o "$RUNNER_TEMP/wake.json"
-          jq '{ready,state}' "$RUNNER_TEMP/wake.json"
+          accepted=false
+          for attempt in {1..30}; do
+            code="$(curl -sS --max-time 60 --request POST -o "$RUNNER_TEMP/wake.json" -w '%{http_code}' https://chatrag.app/api/wake)"
+            if [[ "$code" == 200 || "$code" == 202 ]]; then accepted=true; break; fi
+            [[ "$code" == 503 ]]
+            sleep 6
+          done
+          [[ "$accepted" == true ]]
+          jq '{ready}' "$RUNNER_TEMP/wake.json"
       - name: Build candidate backend image
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
@@ -52,7 +59,7 @@ jobs:
           npm ci
           npm run check
           npm run build
-      - name: Wait for database and apply private default migration
+      - name: Wait for database and prepare isolated sharing checks
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -67,16 +74,14 @@ jobs:
           umask 077
           python3 - <<'PY'
           import json,os
-          json.dump({'DATABASE_URL':os.environ['DATABASE_URL'],'GCS_BUCKET':os.environ.get('GCS_BUCKET') or 'chatrag-storage-'+os.environ['PROJECT_ID'],'SMOKE_ACTION':'migrate'},open(os.environ['RUNNER_TEMP']+'/visibility-env.json','w'))
+          json.dump({'DATABASE_URL':os.environ['DATABASE_URL'],'GCS_BUCKET':os.environ.get('GCS_BUCKET') or 'chatrag-storage-'+os.environ['PROJECT_ID'],'SMOKE_ACTION':'smoke'},open(os.environ['RUNNER_TEMP']+'/visibility-env.json','w'))
           PY
           code="$(base64 -w0 .github/scripts/public-visibility-smoke.mjs)"
           gcloud run jobs deploy chatrag-public-visibility-check --project "$PROJECT_ID" --region europe-west1 \
             --image "gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE" --network default --subnet default --vpc-egress private-ranges-only \
             --memory 512Mi --cpu 1 --max-retries 0 --task-timeout 8m --env-vars-file "$RUNNER_TEMP/visibility-env.json" \
             --command node --args "^@^--input-type=module@--eval@await import('data:text/javascript;base64,$code')" --quiet
-          gcloud run jobs execute chatrag-public-visibility-check --project "$PROJECT_ID" --region europe-west1 --wait
-          gcloud storage cat "gs://${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}/lifecycle/diagnostics/public-visibility-migrate.json" | jq -e '.success==true'
-      - name: Stage backend and verify real public guest prompt
+      - name: Stage backend and verify token access, branching, and a real prompt
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
@@ -110,7 +115,12 @@ jobs:
           args=(--project "$PROJECT_ID" --region europe-west1 --quiet)
           old_revision="$(cat "$RUNNER_TEMP/visibility-old-backend")"
           revision="$(cat "$RUNNER_TEMP/visibility-new-backend")"
-          rollback() { gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$old_revision=100"; }
+          backup="token-share-backup-$GITHUB_RUN_ID"
+          npx --yes firebase-tools@15.38.1 hosting:clone "$PROJECT_ID:live" "$PROJECT_ID:$backup" --project "$PROJECT_ID" --non-interactive
+          rollback() {
+            npx --yes firebase-tools@15.38.1 hosting:clone "$PROJECT_ID:$backup" "$PROJECT_ID:live" --project "$PROJECT_ID" --non-interactive || true
+            gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$old_revision=100"
+          }
           trap rollback ERR
           gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$revision=100"
           curl -fsS --max-time 30 https://chatrag-533524623308.europe-west1.run.app/health | jq -e '.ok==true'
