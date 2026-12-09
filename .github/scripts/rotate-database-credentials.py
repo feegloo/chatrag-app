@@ -239,6 +239,18 @@ try:
     elif PHASE == 'rotate':
         state = load()
         wake()
+        for attempt in range(31):
+            active = False
+            for job in state['resources']['jobs']:
+                data = request(job['name'] + '/executions?pageSize=100')
+                if data.get('nextPageToken') or any(not item.get('completionTime') for item in data.get('executions', [])):
+                    active = True
+            if not active:
+                break
+            if attempt == 30:
+                raise RuntimeError('Indexing remains active; PostgreSQL password was not changed')
+            note('Waiting for active database jobs before changing credentials')
+            time.sleep(20)
         state['rotationAttempted'] = True
         save(state)
         try:
