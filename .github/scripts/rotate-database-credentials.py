@@ -183,7 +183,13 @@ try:
             raise RuntimeError('Required GitHub secrets are missing')
         resources = {kind: collect(kind) for kind in ('services', 'jobs', 'workerPools')}
         main = next(value for value in resources['services'] if value['name'].endswith('/services/chatrag'))
+        existing_rotation = next((entry for entry in resources['jobs'] if entry['name'].endswith('/jobs/' + JOB)), None)
         old = env(main).get('DATABASE_URL')
+        if existing_rotation:
+            recovery = env(existing_rotation)
+            if not os.environ.get('RECOVERY_RUN_ID') or recovery.get('ROTATION_RUN_ID') != os.environ['RECOVERY_RUN_ID'] or recovery.get('NEW_DATABASE_URL') != NEW:
+                raise RuntimeError('Existing recovery task does not match the explicitly identified previous attempt')
+            old = recovery.get('OLD_DATABASE_URL')
         if not old or target(NEW) != target(old):
             raise RuntimeError('New URL changes the host, port, username or database; no changes made')
         old_parsed, new_parsed = urllib.parse.urlsplit(old), urllib.parse.urlsplit(NEW)
@@ -197,8 +203,8 @@ try:
             for entry in entries:
                 value = env(entry).get('DATABASE_URL')
                 if value and target(value) == target(old):
-                    if value != old:
-                        raise RuntimeError('Consumers already have inconsistent database credentials; manual review required')
+                    if value not in (old, NEW):
+                        raise RuntimeError('Consumer has an unknown database credential; review required')
                     chosen[kind].append(entry)
         required = {'services': {'chatrag', 'chatrag-cost-stage'}, 'jobs': {'chatrag-index-on-demand', 'chatrag-repair-pdf-citations', 'chatrag-retry-lalka', 'chatrag-vector-migrate'}, 'workerPools': {'chatrag-worker'}}
         for kind, names in required.items():
@@ -208,9 +214,7 @@ try:
             data = request(job['name'] + '/executions?pageSize=100')
             if data.get('nextPageToken') or any(not item.get('completionTime') for item in data.get('executions', [])):
                 raise RuntimeError('Active or unreviewed job executions prevent safe password rotation')
-        if any(value['name'].endswith('/jobs/' + JOB) for value in resources['jobs']):
-            raise RuntimeError('A credential rotation job already exists; preserve it for review')
-        state = {'oldUrl': old, 'main': main, 'resources': chosen, 'bucket': env(main).get('GCS_BUCKET') or os.environ.get('GCS_BUCKET'), 'rotationAttempted': False, 'committed': False, 'rollbackFailed': False, 'jobCreated': False}
+        state = {'oldUrl': old, 'main': main, 'resources': chosen, 'bucket': env(main).get('GCS_BUCKET') or os.environ.get('GCS_BUCKET'), 'rotationAttempted': False, 'committed': False, 'rollbackFailed': False, 'jobCreated': bool(existing_rotation)}
         if not state['bucket']:
             raise RuntimeError('Missing proof storage bucket')
         save(state)
@@ -273,6 +277,17 @@ try:
                     current = request(entry['name'])
                     if env(current).get('DATABASE_URL') != NEW or not same_unrelated_env(entry, current, kind == 'services'):
                         raise RuntimeError('Final environment consistency check failed')
+                    if kind == 'jobs':
+                        def task_without_database(value):
+                            result = copy.deepcopy(template(value))
+                            for container in result.get('containers', []):
+                                container['env'] = sorted([entry for entry in container.get('env', []) if entry['name'] != 'DATABASE_URL'], key=lambda entry: entry['name'])
+                            return result
+                        if task_without_database(current) != task_without_database(entry):
+                            raise RuntimeError('Job task configuration changed beyond DATABASE_URL')
+                        for key in ('parallelism', 'taskCount'):
+                            if current['template'].get(key) != entry['template'].get(key):
+                                raise RuntimeError('Job execution configuration unexpectedly changed')
                     if kind == 'services':
                         if current.get('scaling') != entry.get('scaling') or current['template'].get('scaling') != entry['template'].get('scaling'):
                             raise RuntimeError('Service scaling unexpectedly changed')
