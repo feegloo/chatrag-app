@@ -601,7 +601,7 @@ const isViewer = computed(() => isPrivateVisitor(status.value))
 const roleLoaded = ref(false)
 const canUpload = computed(() => status.value.role === 'owner' || status.value.role === 'editor')
 const canReply = computed(
-  () => status.value.role === 'owner' || status.value.role === 'editor' || status.value.isPublic === true || isViewer.value,
+  () => status.value.role === 'owner' || status.value.role === 'editor' || status.value.role === 'participant' || isViewer.value,
 )
 const showCenteredProcessing = computed(
   () => !conversationLoadError.value && (!loaded.value ||

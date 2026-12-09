@@ -15,7 +15,7 @@
           role="switch"
           :aria-checked="isPublic"
           aria-label="Public conversation"
-          :title="canChangeVisibility ? (isPublic ? 'Anyone with the link can read and reply' : 'Private conversation') : 'Only the author can change visibility'"
+          :title="canChangeVisibility ? (isPublic ? 'Anyone with the token link can read and reply' : 'Private conversation') : 'Only the author can change visibility'"
           :disabled="!canChangeVisibility || visibilityBusy"
           @click="$emit('toggle-visibility')"
         >

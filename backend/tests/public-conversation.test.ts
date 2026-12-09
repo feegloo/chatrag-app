@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({ id: 'publictest123456', isPublic: false, messa
 vi.mock('../src/db.js', () => ({ query: vi.fn(async (sql: string, values: unknown[] = []) => {
   if (sql.includes('FROM conversation_access_tokens')) {
     const role = values[1] === 'owner-secret' ? 'owner' : values[1] === 'editor-secret' ? 'editor' : undefined
-    return { rows: role && values[0] === state.id ? [{ role }] : [] }
+    return { rows: role && values[0] === state.id && (!sql.includes('conversation.is_public = TRUE') || (state.isPublic && role === 'owner')) ? [{ role }] : [] }
   }
   if (sql.startsWith('UPDATE conversations SET is_public')) {
     state.isPublic = values[1] as boolean
@@ -61,23 +61,30 @@ describe('conversation public/private access', () => {
     expect((await request(app).patch(url()+'/visibility').set('x-conversation-token', 'owner-secret').send({ isPublic: 'true' })).status).toBe(400)
     expect(state.isPublic).toBe(false)
   })
-  it('lets guests append to the same public conversation and revokes access when made private', async () => {
+  it('requires the correct public link token, keeps prompts in the same conversation, and revokes access when private', async () => {
     expect((await request(app).post('/ask').send({ conversationId: state.id, question: 'Control question' })).status).toBe(403)
     await request(app).patch(url()+'/visibility').set('x-conversation-token', 'owner-secret').send({ isPublic: true })
-    const guest = await request(app).get(url())
+    for (const token of ['', 'wrong-secret', 'editor-secret']) {
+      const visitor = await request(app).get(url()).set('x-conversation-share-token', token)
+      expect(visitor.body.messages).toHaveLength(1)
+      expect(visitor.body.role).toBe('viewer')
+      expect((await request(app).post('/ask').set('x-conversation-share-token', token).send({ conversationId: state.id, question: 'Not permitted' })).status).toBe(403)
+    }
+    const guest = await request(app).get(url()).set('x-conversation-share-token', 'owner-secret')
     expect(guest.body.messages).toHaveLength(3)
-    expect(guest.body.role).toBe('viewer')
+    expect(guest.body.role).toBe('participant')
+    expect((await request(app).patch(url()+'/visibility').set('x-conversation-share-token', 'owner-secret').send({ isPublic: false })).status).toBe(403)
     expect((await request(app).patch(url()+'/name').send({ displayName: 'Unauthorized rename' })).status).toBe(403)
     expect((await request(app).post(url()+'/reindex').send({})).status).toBe(403)
     expect((await request(app).post(url()+'/files').attach('files', Buffer.from('not allowed'), 'test.txt')).status).toBe(403)
-    const answer = await request(app).post('/ask').send({ conversationId: state.id, question: 'Control question' })
+    const answer = await request(app).post('/ask').set('x-conversation-share-token', 'owner-secret').send({ conversationId: state.id, question: 'Control question' })
     expect(answer.status).toBe(200)
     expect(answer.body.answer).toBe('Public control answer')
     expect(state.messages).toHaveLength(5)
     expect(state.messages.every(m => m.conversation_id === state.id)).toBe(true)
     await request(app).patch(url()+'/visibility').set('x-conversation-token', 'owner-secret').send({ isPublic: false })
-    expect((await request(app).get(url())).body.messages).toHaveLength(1)
-    expect((await request(app).post('/ask').send({ conversationId: state.id, question: 'No longer allowed' })).status).toBe(403)
+    expect((await request(app).get(url()).set('x-conversation-share-token', 'owner-secret')).body.messages).toHaveLength(1)
+    expect((await request(app).post('/ask').set('x-conversation-share-token', 'owner-secret').send({ conversationId: state.id, question: 'No longer allowed' })).status).toBe(403)
     expect(state.messages).toHaveLength(5)
   })
 })

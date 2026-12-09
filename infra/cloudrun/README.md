@@ -50,3 +50,9 @@ A fully stopped database reports `state: STOPPED` and `activationPolicy: NEVER`.
 ## Deployment
 
 `infra/cloudrun/deploy-gcp.sh` is the general provisioning and deployment script. Review its settings before using it on the existing production project. Historical options can provision a load balancer, worker pool or upload function and are not a description of the current production setup. Firebase Hosting configuration and the lifecycle service must be preserved during deployment. A backend image deployment does not automatically update the separately deployed lifecycle controller.
+
+## Conversation sharing
+
+Private shares use `/c/<id>` and expose only the document introduction; a visitor prompt creates a separate thread. Public shares use `/c/<id>?t=<owner-token>`. The frontend sends link credentials as `x-conversation-share-token`, never stores them in the owner token table, and the backend grants the `participant` role only while `is_public` is true. Participants can read history and generate messages in the original conversation. Missing or invalid link credentials retain the private visitor/branch flow. Owner credentials in `x-conversation-token` retain existing owner access.
+
+The share link deliberately contains the same secret as the owner credential. The separate header limits normal browser behavior, but cannot prevent a recipient from manually replaying that secret as an owner header. Use a distinct share secret if independent owner authorization or revocation is required.

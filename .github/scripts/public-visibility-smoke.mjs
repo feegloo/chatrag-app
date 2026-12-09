@@ -8,6 +8,7 @@ const { Storage } = require('@google-cloud/storage')
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 30000 })
 const proof = { observedAt: new Date().toISOString(), checks: [] }
 let fixtureId
+const childrenToClean = []
 const check = (condition, name) => { assert.ok(condition, name); proof.checks.push(name) }
 try {
   if (process.env.SMOKE_ACTION === 'migrate') {
@@ -16,10 +17,10 @@ try {
   } else {
     const base = process.env.SMOKE_URL
     assert.ok(base?.startsWith('https://'), 'HTTPS candidate URL required')
-    const api = async (path, method = 'GET', body, token) => {
+    const api = async (path, method = 'GET', body, token, shareToken) => {
       const response = await fetch(`${base}/api${path}`, {
         method,
-        headers: { 'Content-Type': 'application/json', ...(token ? { 'x-conversation-token': token } : {}) },
+        headers: { 'Content-Type': 'application/json', ...(token ? { 'x-conversation-token': token } : {}), ...(shareToken ? { 'x-conversation-share-token': shareToken } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(240000),
       })
@@ -48,22 +49,33 @@ try {
     }
     check((await api('/ask', 'POST', { conversationId: fixtureId, question: 'Not permitted' })).status === 403, 'private_guest_cannot_post')
     check((await api(`${path}/visibility`, 'PATCH', { isPublic: true }, owner)).status === 200, 'owner_can_publish')
-    const publicGuest = await api(path)
-    check(publicGuest.data.role === 'viewer' && publicGuest.data.isPublic && publicGuest.data.messages.length === 3, 'public_guest_reads_full_history_without_owner_role')
+    for (const token of [undefined, 'incorrect-token', editor]) {
+      const visitor = await api(path, 'GET', undefined, undefined, token)
+      check(visitor.data.role === 'viewer' && visitor.data.messages.length === 1, 'missing_or_invalid_link_token_hides_public_history')
+      check((await api('/ask', 'POST', { conversationId: fixtureId, question: 'Not permitted' }, undefined, token)).status === 403, 'missing_or_invalid_link_token_cannot_post_to_parent')
+    }
+    const publicGuest = await api(path, 'GET', undefined, undefined, owner)
+    check(publicGuest.data.role === 'participant' && publicGuest.data.isPublic && publicGuest.data.messages.length === 3, 'valid_public_link_reads_full_history_without_owner_role')
+    check((await api(`${path}/visibility`, 'PATCH', { isPublic: false }, undefined, owner)).status === 403, 'share_header_does_not_change_visibility')
     check((await api(`${path}/name`, 'PATCH', { displayName: 'Unauthorized' })).status === 403, 'public_guest_cannot_rename')
     check((await api(`${path}/reindex`, 'POST', {})).status === 403, 'public_guest_cannot_reindex')
     const started = Date.now()
-    const answer = await api('/ask', 'POST', { conversationId: fixtureId, question: 'Odpowiedz tylko jednym krótkim zdaniem: jaki tag kontrolny ma fikcyjny Alder Dock opisany we wprowadzeniu? Nie generuj obrazka.', language: 'pl' })
+    const answer = await api('/ask', 'POST', { conversationId: fixtureId, question: 'Odpowiedz tylko jednym krótkim zdaniem: jaki tag kontrolny ma fikcyjny Alder Dock opisany we wprowadzeniu? Nie generuj obrazka.', language: 'pl' }, undefined, owner)
     proof.promptSeconds = Math.round((Date.now() - started) / 100) / 10
-    check(answer.status === 200 && typeof answer.data.answer === 'string' && answer.data.answer.includes('INDIGO-PUBLIC-427'), 'tokenless_public_prompt_returns_real_control_answer')
-    const after = await api(path)
+    check(answer.status === 200 && typeof answer.data.answer === 'string' && answer.data.answer.includes('INDIGO-PUBLIC-427'), 'valid_link_prompt_returns_real_control_answer')
+    const after = await api(path, 'GET', undefined, undefined, owner)
     check(after.data.conversationId === fixtureId && after.data.messages.length === 5 && after.data.messages.some(message => message.id === answer.data.assistantMessageId), 'guest_messages_saved_in_original_conversation')
     const children = await pool.query('SELECT COUNT(*) AS count FROM conversations WHERE parent_conversation_id=$1', [fixtureId])
     check(Number(children.rows[0].count) === 0, 'no_guest_subconversation_created')
+    const branched = await api(`${path}/threads`, 'POST', {}, undefined, 'incorrect-token')
+    if (branched.data.conversationId && branched.data.conversationId !== fixtureId) childrenToClean.push(branched.data.conversationId)
+    check(branched.status === 200 && branched.data.conversationId !== fixtureId && !!branched.data.ownerPassword, 'invalid_link_can_create_own_branch')
+    const branch = await api(`/conversations/${branched.data.conversationId}`, 'GET', undefined, branched.data.ownerPassword)
+    check(branch.data.parentConversationId === fixtureId && !branch.data.messages.some(m => m.id === answer.data.assistantMessageId), 'branch_does_not_copy_parent_chat_history')
     for (const token of [undefined, editor]) check((await api(`${path}/visibility`, 'PATCH', { isPublic: false }, token)).status === 403, 'guest_or_editor_cannot_make_private')
     check((await api(`${path}/visibility`, 'PATCH', { isPublic: false }, owner)).status === 200, 'owner_can_restore_private')
-    check((await api(path)).data.messages.length === 1, 'private_again_hides_history')
-    check((await api('/ask', 'POST', { conversationId: fixtureId, question: 'No longer permitted' })).status === 403, 'private_again_revokes_posting')
+    check((await api(path, 'GET', undefined, undefined, owner)).data.messages.length === 1, 'private_again_revokes_link_history')
+    check((await api('/ask', 'POST', { conversationId: fixtureId, question: 'No longer permitted' }, undefined, owner)).status === 403, 'private_again_revokes_posting')
   }
   proof.success = true
 } catch (error) {
@@ -72,6 +84,7 @@ try {
   process.exitCode = 1
 } finally {
   if (fixtureId) {
+    for (const id of childrenToClean) await pool.query('DELETE FROM conversations WHERE id=$1', [id])
     await pool.query('DELETE FROM conversations WHERE id=$1', [fixtureId])
     proof.fixtureCleaned = true
   }

@@ -1,6 +1,7 @@
 import axios, { AxiosError } from 'axios'
 import { ConversationTokensTable } from './utils/database'
 import { waitForBackend } from './backendLifecycle'
+import { getConversationShareToken } from './utils/conversationShare'
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
@@ -88,7 +89,9 @@ export async function listMyConversations(): Promise<ConversationSummary[]> {
 
 function authHeaders(conversationId: string) {
   const token = getConversationToken(conversationId)
-  return token ? { 'x-conversation-token': token } : {}
+  if (token) return { 'x-conversation-token': token }
+  const shared = getConversationShareToken(conversationId)
+  return shared ? { 'x-conversation-share-token': shared } : {}
 }
 
 export type ChatMessage = {
@@ -132,7 +135,7 @@ export type ConversationStatus = {
   conversationId: string
   displayName: string | null
   status: 'processing' | 'ready' | 'failed'
-  role: 'owner' | 'editor' | 'viewer'
+  role: 'owner' | 'editor' | 'participant' | 'viewer'
   isPublic?: boolean
   parentMessageId: string | null
   parentConversationId: string | null
@@ -469,9 +472,7 @@ export async function generateImageStream(
     Accept: 'text/event-stream',
   }
   const authToken = authHeaders(conversationId)
-  if ('x-conversation-token' in authToken) {
-    headers['x-conversation-token'] = authToken['x-conversation-token'] as string
-  }
+  Object.assign(headers, authToken)
   const response = await fetch(`${baseUrl}/generate-image-stream`, {
     method: 'POST',
     headers,

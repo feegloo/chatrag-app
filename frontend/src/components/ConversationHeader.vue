@@ -128,7 +128,8 @@
 <script setup lang="ts">
 import { ref, nextTick } from 'vue'
 import { VTooltip } from 'floating-vue'
-import { renameConversation, type ConversationStatus } from '../api'
+import { renameConversation, getConversationToken, type ConversationStatus } from '../api'
+import { buildConversationShareUrl, getConversationShareToken } from '../utils/conversationShare'
 
 const props = defineProps<{
   status: ConversationStatus
@@ -170,7 +171,12 @@ async function saveRename() {
 }
 
 async function copyUrl() {
-  await navigator.clipboard.writeText(window.location.href)
+  const token = props.status.role === 'owner'
+    ? getConversationToken(props.conversationId)
+    : props.status.role === 'participant' ? getConversationShareToken(props.conversationId) : ''
+  await navigator.clipboard.writeText(buildConversationShareUrl(
+    window.location.origin, props.conversationId, props.status.isPublic === true, token,
+  ))
   copied.value = true
   setTimeout(() => {
     copied.value = false

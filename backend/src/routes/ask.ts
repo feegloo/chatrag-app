@@ -61,13 +61,13 @@ askRouter.post('/ask', async (ctx) => {
   const { conversationId, question, userId: bodyUserId, language } = parsed.data
   const conversationLanguage = resolveConversationLanguage(language)
 
-  // Owners/editors and visitors of public conversations can post questions
+  // Owners/editors and valid public link holders can post questions
   const token = getConversationToken(ctx)
-  const role = await resolveConversationRole(conversationId, token)
+  const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
   const data = await getConversation(conversationId)
   if (!canPostToConversation(role, data.conversation)) {
     ctx.status = 403
-    ctx.body = { error: 'This private conversation requires an owner or editor token' }
+    ctx.body = { error: 'A valid conversation or public link token is required' }
     return
   }
 

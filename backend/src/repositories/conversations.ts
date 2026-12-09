@@ -255,8 +255,19 @@ export async function insertAccessToken(record: AccessTokenRecord) {
 export async function resolveConversationRole(
   conversationId: string,
   token?: string | null,
+  shareToken?: string | null,
 ): Promise<ConversationRole> {
-  if (!token) return 'viewer'
+  if (!token) {
+    if (!shareToken) return 'viewer'
+    const shared = await query(
+      `SELECT access.role FROM conversation_access_tokens access
+       JOIN conversations conversation ON conversation.id = access.conversation_id
+       WHERE access.conversation_id = $1 AND access.token = $2
+         AND access.role = 'owner' AND conversation.is_public = TRUE`,
+      [conversationId, shareToken],
+    )
+    return shared.rows.length ? 'participant' : 'viewer'
+  }
 
   const result = await query<AccessTokenRecord>(
     `SELECT token, conversation_id, role

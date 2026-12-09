@@ -1,5 +1,5 @@
 export type ConversationStatus = 'uploading' | 'processing' | 'ready' | 'failed'
-export type ConversationRole = 'owner' | 'editor' | 'viewer'
+export type ConversationRole = 'owner' | 'editor' | 'participant' | 'viewer'
 
 export type ConversationRecord = {
   id: string

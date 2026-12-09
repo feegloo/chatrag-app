@@ -1,11 +1,15 @@
 <!doctype html>
 <html lang="en">
   <head>
+    <meta name="referrer" content="no-referrer" />
     <!-- Google Analytics -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-FT1KCDMZJQ"></script>
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
+      const analyticsUrl = new URL(window.location.href);
+      analyticsUrl.searchParams.delete('t');
+      gtag('set', { page_location: analyticsUrl.href });
       gtag('js', new Date());
       gtag('config', 'G-FT1KCDMZJQ');
     </script>

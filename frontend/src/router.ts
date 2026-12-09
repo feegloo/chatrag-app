@@ -3,6 +3,7 @@ import HomePage from './pages/HomePage.vue'
 import ConversationPage from './pages/ConversationPage.vue'
 import SharedMessagePage from './pages/SharedMessagePage.vue'
 import DebugTablesPage from './pages/DebugTablesPage.vue'
+import { setConversationShareToken } from './utils/conversationShare'
 
 const routes: RouteRecordRaw[] = [
   { path: '/', component: HomePage },
@@ -25,6 +26,13 @@ const router = createRouter({
   routes,
 })
 
+router.beforeEach((to) => {
+  const id = to.params.conversationId
+  if (typeof id === 'string') {
+    setConversationShareToken(id, typeof to.query.t === 'string' ? to.query.t : '')
+  }
+})
+
 // Keep canonical / OG / Twitter URL meta tags in sync with the current route
 // so that iOS Safari's native share sheet copies the actual page URL instead
 // of the hardcoded root from index.html.
@@ -33,7 +41,9 @@ router.afterEach((to) => {
     document.title = 'chatrag.app'
   }
 
-  const url = window.location.href
+  const safeUrl = new URL(window.location.href)
+  safeUrl.searchParams.delete('t')
+  const url = safeUrl.href
 
   const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]')
   if (canonical) canonical.href = url

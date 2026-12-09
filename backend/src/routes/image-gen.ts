@@ -189,7 +189,7 @@ imageGenRouter.post('/generate-image', async (ctx) => {
   const conversationLanguage = resolveConversationLanguage(language)
 
   const token = getConversationToken(ctx)
-  const role = await resolveConversationRole(conversationId, token)
+  const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
   const data = await getConversation(conversationId)
   if (!canPostToConversation(role, data.conversation)) {
     ctx.status = 403
@@ -289,7 +289,7 @@ imageGenRouter.post('/announce-image', async (ctx) => {
   const conversationLanguage = resolveConversationLanguage(language)
 
   const token = getConversationToken(ctx)
-  const role = await resolveConversationRole(conversationId, token)
+  const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
   const data = await getConversation(conversationId)
   if (!canPostToConversation(role, data.conversation)) {
     ctx.status = 403
@@ -338,7 +338,7 @@ imageGenRouter.post('/generate-image-stream', async (ctx) => {
   const conversationLanguage = resolveConversationLanguage(language)
 
   const token = getConversationToken(ctx)
-  const role = await resolveConversationRole(conversationId, token)
+  const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
   const data = await getConversation(conversationId)
   if (!canPostToConversation(role, data.conversation)) {
     ctx.status = 403

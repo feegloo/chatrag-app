@@ -48,7 +48,7 @@ export const conversationsRouter = new Router()
 
 conversationsRouter.post('/conversations/:conversationId/reindex', async (ctx) => {
   const { conversationId } = ctx.params
-  const role = await resolveConversationRole(conversationId, getConversationToken(ctx))
+  const role = await resolveConversationRole(conversationId, getConversationToken(ctx), ctx.get('x-conversation-share-token'))
   if (role !== 'owner') {
     ctx.status = 403
     ctx.body = { error: 'Only the owner can retry indexing' }
@@ -334,7 +334,7 @@ const visibilitySchema = z.object({ isPublic: z.boolean() })
 
 conversationsRouter.patch('/conversations/:conversationId/visibility', async (ctx) => {
   const conversationId = ctx.params.conversationId
-  const role = await resolveConversationRole(conversationId, getConversationToken(ctx))
+  const role = await resolveConversationRole(conversationId, getConversationToken(ctx), ctx.get('x-conversation-share-token'))
   if (role !== 'owner') {
     ctx.status = 403
     ctx.body = { error: 'Only the owner can change conversation visibility' }
@@ -359,7 +359,7 @@ conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
   ctx.set('Cache-Control', 'private, no-store')
   const conversationId = ctx.params.conversationId
   const token = getConversationToken(ctx)
-  const role = await resolveConversationRole(conversationId, token)
+  const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
   const data = await getConversation(conversationId, role)
 
   if (!data.conversation) {
@@ -445,7 +445,7 @@ conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
       }
     }),
     suggestedQuestions: [] as string[],
-    accessRequests: (role === 'viewer' ? [] : data.accessRequests).map((row) => ({
+    accessRequests: (role === 'owner' || role === 'editor' ? data.accessRequests : []).map((row) => ({
       id: row.id,
       displayName: row.display_name,
       status: row.status,
@@ -460,7 +460,7 @@ conversationsRouter.post(
   async (ctx) => {
     const conversationId = ctx.params.conversationId
     const token = getConversationToken(ctx)
-    const role = await resolveConversationRole(conversationId, token)
+    const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
     const files = (ctx.files as multer.File[]) || []
 
     if (!files.length) {
@@ -589,7 +589,7 @@ conversationsRouter.post(
 conversationsRouter.post('/conversations/:conversationId/add-url', async (ctx) => {
   const conversationId = ctx.params.conversationId
   const token = getConversationToken(ctx)
-  const role = await resolveConversationRole(conversationId, token)
+  const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
 
   if (role !== 'owner' && role !== 'editor') {
     ctx.status = 403
@@ -747,7 +747,7 @@ conversationsRouter.post(
     const conversationId = ctx.params.conversationId
     const requestId = ctx.params.requestId
     const token = getConversationToken(ctx)
-    const role = await resolveConversationRole(conversationId, token)
+    const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
 
     if (role !== 'owner') {
       ctx.status = 403
@@ -808,7 +808,7 @@ const renameSchema = z.object({
 conversationsRouter.patch('/conversations/:conversationId/name', async (ctx) => {
   const conversationId = ctx.params.conversationId
   const token = getConversationToken(ctx)
-  const role = await resolveConversationRole(conversationId, token)
+  const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
 
   if (role !== 'owner' && role !== 'editor') {
     ctx.status = 403

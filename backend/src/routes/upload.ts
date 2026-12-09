@@ -509,7 +509,7 @@ uploadRouter.post('/upload/finalize', async (ctx) => {
     return
   }
 
-  const role = await resolveConversationRole(conversationId, token)
+  const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
   if (role !== 'owner') {
     ctx.status = 403
     ctx.body = { error: 'Only the owner can finalize uploads' }
