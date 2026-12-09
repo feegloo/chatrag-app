@@ -46,6 +46,52 @@ afterEach(() => {
 })
 
 describe('event-driven database lifecycle', () => {
+  it('rejects retired wake requests without any activity, task or SQL side effects', async () => {
+    const request = vi.fn()
+    vi.stubGlobal('fetch', request)
+    for (const controller of ['true', 'false']) {
+      vi.stubEnv('LIFECYCLE_CONTROLLER', controller)
+      vi.resetModules()
+      const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+      for (const method of ['GET', 'POST']) {
+        const ctx = { ...context('/api/lifecycle/wake'), method }
+        const next = vi.fn()
+        await lifecycleMiddleware(ctx as never, next)
+        expect(ctx.status).toBe(410)
+        expect(next).not.toHaveBeenCalled()
+      }
+    }
+    expect(data.storageCalls).toBe(0)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('accepts only POST on the new wake path', async () => {
+    const request = vi.fn()
+    vi.stubGlobal('fetch', request)
+    const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+    const ctx = { ...context('/api/wake'), method: 'GET' }
+    await lifecycleMiddleware(ctx as never, vi.fn())
+    expect(ctx.status).toBe(405)
+    expect(data.storageCalls).toBe(0)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('starts a stopped database only through the new wake path', async () => {
+    const request = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('cloudtasks')) return Response.json({})
+      if (init?.method === 'PATCH') return Response.json({status:'PENDING'})
+      return Response.json({state:'RUNNABLE',settings:{activationPolicy:'NEVER'}})
+    })
+    vi.stubGlobal('fetch', request)
+    const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+    const ctx = context('/api/wake')
+    await lifecycleMiddleware(ctx as never, vi.fn())
+    expect(ctx.status).toBe(202)
+    expect(ctx.body).toEqual({ready:false})
+    const patch = request.mock.calls.find(([,init])=>init?.method==='PATCH')
+    expect(JSON.parse(patch?.[1]?.body as string)).toEqual({settings:{activationPolicy:'ALWAYS'}})
+  })
+
   it('does not contact Cloud Storage for ordinary API requests', async () => {
     vi.stubEnv('LIFECYCLE_CONTROLLER', 'false')
     const request = vi.fn()
@@ -70,7 +116,7 @@ describe('event-driven database lifecycle', () => {
     vi.stubGlobal('fetch', request)
     const { lifecycleMiddleware } = await import('../src/lifecycle.js')
     for (let count = 0; count < 2; count++) {
-      const ctx = context('/api/lifecycle/wake')
+      const ctx = context('/api/wake')
       await lifecycleMiddleware(ctx as never, vi.fn())
       expect(ctx.body).toEqual({ready:true})
     }
@@ -121,7 +167,7 @@ describe('event-driven database lifecycle', () => {
     vi.stubGlobal('fetch', request)
     const { lifecycleMiddleware } = await import('../src/lifecycle.js')
     for (let count = 0; count < 2; count++) {
-      await expect(lifecycleMiddleware(context('/api/lifecycle/wake') as never, vi.fn()))
+      await expect(lifecycleMiddleware(context('/api/wake') as never, vi.fn()))
         .rejects.toThrow('Could not schedule idle check (403)')
     }
     expect(request).toHaveBeenCalledTimes(2)

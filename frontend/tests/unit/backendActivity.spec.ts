@@ -32,7 +32,7 @@ describe('separate lifecycle activity signals', () => {
     await vi.advanceTimersByTimeAsync(12_000)
     await started
     expect(request.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
-      ['/api/lifecycle/wake', 'POST'],
+      ['/api/wake', 'POST'],
       ['https://backend.test/api/lifecycle/ready', 'GET'],
       ['https://backend.test/api/lifecycle/ready', 'GET'],
     ])
@@ -50,7 +50,7 @@ describe('separate lifecycle activity signals', () => {
     expect(request).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1)
     expect(request).toHaveBeenCalledTimes(2)
-    expect(request.mock.calls.every(([url]) => url === '/api/lifecycle/wake')).toBe(true)
+    expect(request.mock.calls.every(([url]) => url === '/api/wake')).toBe(true)
     await Promise.all([waitForBackend(), waitForBackend()])
     expect(request).toHaveBeenCalledTimes(2)
     for (let i = 0; i < 100; i++) window.dispatchEvent(new Event('keydown'))

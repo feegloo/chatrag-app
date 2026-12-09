@@ -237,8 +237,22 @@ export async function beginBackendActivity() {
 }
 
 export async function lifecycleMiddleware(ctx: Context, next: Next) {
+  // Old scripts must not refresh activity, enqueue tasks or start Cloud SQL.
+  // Retire this path even when lifecycle control is disabled on this service.
+  if (ctx.path === '/api/lifecycle/wake') {
+    ctx.status = 410
+    ctx.set('Cache-Control', 'no-store')
+    ctx.body = { error: 'This wake endpoint has been retired' }
+    return
+  }
   if (!enabled) return next()
-  if (controller && ctx.method === 'POST' && ctx.path === '/api/lifecycle/wake') {
+  if (controller && ctx.path === '/api/wake' && ctx.method !== 'POST') {
+    ctx.status = 405
+    ctx.set('Allow', 'POST')
+    ctx.set('Cache-Control', 'no-store')
+    return
+  }
+  if (controller && ctx.method === 'POST' && ctx.path === '/api/wake') {
     const ready = await wakeDatabase()
     ctx.status = ready ? 200 : 202
     ctx.set('Cache-Control', 'no-store')

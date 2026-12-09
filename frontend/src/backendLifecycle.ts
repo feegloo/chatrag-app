@@ -17,7 +17,7 @@ async function pollReadiness() {
   let wakeAccepted = false
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(wakeAccepted ? `${backendApiBase}/lifecycle/ready` : `${apiBase}/lifecycle/wake`, {
+      const response = await fetch(wakeAccepted ? `${backendApiBase}/lifecycle/ready` : `${apiBase}/wake`, {
         method: wakeAccepted ? 'GET' : 'POST',
         cache: 'no-store',
         signal: AbortSignal.timeout(20_000),
@@ -55,7 +55,7 @@ export function waitForBackend(): Promise<void> {
 function sendActivitySignal(): Promise<void> {
   if (activitySignal) return activitySignal
   lastActivitySignalAt = Date.now()
-  activitySignal = fetch(`${apiBase}/lifecycle/wake`, {
+  activitySignal = fetch(`${apiBase}/wake`, {
     method: 'POST',
     cache: 'no-store',
     signal: AbortSignal.timeout(20_000),
