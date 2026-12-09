@@ -68,3 +68,5 @@ jobs:
             active.extend(e['name'].rsplit('/',1)[1] for e in executions if not e.get('completionTime'))
           print(json.dumps({'observedAt':__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(),'target':desired,'githubSecretMatchesCurrentRuntime':os.environ.get('SECRET_DATABASE_URL')==current,'servicesUsingTarget':[s['name'].rsplit('/',1)[1] for s in services if matches(s)],'jobsUsingTarget':[j['name'].rsplit('/',1)[1] for j in selected_jobs],'workerPoolsUsingTarget':[p['name'].rsplit('/',1)[1] for p in pools if matches(p)],'activeExecutions':active,'readErrors':errors}))
           PY
+
+# Revalidate the corrected credential before the authorized database rotation.
