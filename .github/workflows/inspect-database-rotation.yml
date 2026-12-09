@@ -37,7 +37,9 @@ jobs:
               result.extend(data.get(key,[]));page=data.get('nextPageToken','')
               if not page:return result
           def db_url(resource):
-            for container in resource.get('template',{}).get('containers',[]):
+            template=resource.get('template',{})
+            template=template.get('template',template)
+            for container in template.get('containers',[]):
               for entry in container.get('env',[]):
                 if entry.get('name')=='DATABASE_URL': return entry.get('value')
             return None
