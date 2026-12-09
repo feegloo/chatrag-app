@@ -55,6 +55,7 @@ jobs:
           proposed=os.environ.get('SECRET_DATABASE_URL','')
           proposed_target=target(proposed)
           print(json.dumps({'proposedTargetMatchesCurrent':proposed_target==desired,'proposedPasswordPresent':bool(urllib.parse.urlsplit(proposed).password),'connectionStringChanged':proposed!=current}))
+          print(json.dumps({'differentTargetFields':[key for key in desired if proposed_target.get(key)!=desired[key]],'urlSchemeValid':urllib.parse.urlsplit(proposed).scheme in ['postgres','postgresql'],'urlHasFragment':bool(urllib.parse.urlsplit(proposed).fragment),'surroundingWhitespace':proposed!=proposed.strip()}))
           if proposed_target!=desired: raise SystemExit('New DATABASE_URL changes the database target; no mutation is authorized by this preflight')
           jobs=collection('/jobs','jobs')
           pools=collection('/workerPools','workerPools')
