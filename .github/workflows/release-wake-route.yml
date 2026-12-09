@@ -1,0 +1,136 @@
+name: Release dedicated wake route
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/release-wake-route.yml']
+permissions:
+  contents: write
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+env:
+  CANDIDATE: 9499f20c24a883740c1a4361c344021f3c63fef8
+  EXPECTED_MAIN: 809014ad9cb42aca3022ad27ceede3759252d40f
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: docker/setup-buildx-action@v3
+      - name: Build candidate without changing scaling or IAM
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud auth configure-docker gcr.io --quiet
+          docker buildx build --platform linux/amd64 --tag "gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE" --cache-from type=gha --cache-to type=gha,mode=max --push .
+      - name: Build frontend with dedicated wake signal
+        working-directory: frontend
+        env:
+          VITE_BACKEND_LIFECYCLE: 'true'
+          VITE_LIFECYCLE_BASE_URL: /api
+          VITE_API_BASE_URL: https://chatrag-533524623308.europe-west1.run.app/api
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
+          VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
+        run: |
+          npm ci
+          npm run check
+          npm run build
+      - name: Verify Firebase rejects retired calls before forwarding to Cloud Run
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          npx --yes firebase-tools@15.38.1 hosting:channel:deploy wake-route-check --expires 1d --project "$PROJECT_ID" --non-interactive --json > "$RUNNER_TEMP/preview.json"
+          preview="$(jq -er '.result | .. | objects | select(has("url")) | .url | select(startswith("https://"))' "$RUNNER_TEMP/preview.json" | head -1)"
+          [[ -n "$preview" ]]
+          curl -fsS --max-time 30 "$preview/" | grep -q '<!doctype html>'
+          for method in GET POST; do
+            code="$(curl -sS --max-time 30 --request "$method" -o /dev/null -w '%{http_code}' "$preview/api/lifecycle/wake")"
+            echo "Preview retired wake $method: $code"
+            [[ "$code" == 404 ]]
+          done
+      - name: Stage controller and verify exactly one new wake signal
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_MAIN" ]]
+          args=(--project "$PROJECT_ID" --region europe-west1 --quiet)
+          for service in chatrag chatrag-lifecycle; do
+            gcloud run services describe "$service" "${args[@]}" --format=json > "$RUNNER_TEMP/$service-before.json"
+          done
+          image="gcr.io/$PROJECT_ID/chatrag-cost-stage:$CANDIDATE"
+          gcloud run deploy chatrag-lifecycle "${args[@]}" --image "$image" --no-traffic --tag wake-cutover
+          meta="$(gcloud run services describe chatrag-lifecycle "${args[@]}" --format=json)"
+          controller="$(jq -er '.status.traffic[] | select(.tag=="wake-cutover") | .url' <<<"$meta")"
+          jq -er '.status.traffic[] | select(.tag=="wake-cutover") | .revisionName' <<<"$meta" > "$RUNNER_TEMP/controller-candidate"
+          [[ "$(curl -sS --max-time 60 --request POST -o /dev/null -w '%{http_code}' "$controller/api/lifecycle/wake")" == 410 ]]
+          [[ "$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "$controller/api/wake")" == 405 ]]
+          code="$(curl -sS --max-time 60 --request POST -o "$RUNNER_TEMP/wake-response.json" -w '%{http_code}' "$controller/api/wake")"
+          [[ "$code" == 200 || "$code" == 202 ]]
+          jq -e 'has("ready")' "$RUNNER_TEMP/wake-response.json"
+          ready=false
+          for attempt in {1..90}; do
+            if curl -fsS --max-time 15 https://chatrag-533524623308.europe-west1.run.app/api/lifecycle/ready | jq -e '.ready==true' >/dev/null; then ready=true; break; fi
+            sleep 10
+          done
+          [[ "$ready" == true ]]
+          gcloud run deploy chatrag "${args[@]}" --image "$image" --no-traffic --tag wake-cutover
+          meta="$(gcloud run services describe chatrag "${args[@]}" --format=json)"
+          backend="$(jq -er '.status.traffic[] | select(.tag=="wake-cutover") | .url' <<<"$meta")"
+          jq -er '.status.traffic[] | select(.tag=="wake-cutover") | .revisionName' <<<"$meta" > "$RUNNER_TEMP/backend-candidate"
+          [[ "$(curl -sS --max-time 60 --request POST -o /dev/null -w '%{http_code}' "$backend/api/lifecycle/wake")" == 410 ]]
+          curl -fsS --max-time 60 "$backend/api/lifecycle/ready" | jq -e '.ready==true'
+      - name: Back up Hosting, release services, and verify retired requests have no activity side effects
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_MAIN" ]]
+          args=(--project "$PROJECT_ID" --region europe-west1 --quiet)
+          backup="wake-route-backup-$GITHUB_RUN_ID"
+          npx --yes firebase-tools@15.38.1 hosting:clone "$PROJECT_ID:live" "$PROJECT_ID:$backup" --project "$PROJECT_ID" --non-interactive
+          old_backend="$(jq -er '.status.traffic[] | select(.percent==100) | .revisionName' "$RUNNER_TEMP/chatrag-before.json")"
+          old_controller="$(jq -er '.status.traffic[] | select(.percent==100) | .revisionName' "$RUNNER_TEMP/chatrag-lifecycle-before.json")"
+          rollback() {
+            npx --yes firebase-tools@15.38.1 hosting:clone "$PROJECT_ID:$backup" "$PROJECT_ID:live" --project "$PROJECT_ID" --non-interactive || true
+            gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$old_backend=100"
+            gcloud run services update-traffic chatrag-lifecycle "${args[@]}" --to-revisions "$old_controller=100"
+          }
+          trap rollback ERR
+          gcloud run services update-traffic chatrag-lifecycle "${args[@]}" --to-revisions "$(cat "$RUNNER_TEMP/controller-candidate")=100"
+          gcloud run services update-traffic chatrag "${args[@]}" --to-revisions "$(cat "$RUNNER_TEMP/backend-candidate")=100"
+          npx --yes firebase-tools@15.38.1 deploy --only hosting --project "$PROJECT_ID" --non-interactive
+          controller="$(jq -er '.status.url' "$RUNNER_TEMP/chatrag-lifecycle-before.json")"
+          bucket="${GCS_BUCKET:-chatrag-storage-$PROJECT_ID}"
+          before="$(gcloud storage objects describe "gs://$bucket/lifecycle/activity.json" --format='value(generation)')"
+          for attempt in {1..3}; do
+            [[ "$(curl -sS --max-time 30 --request POST -o /dev/null -w '%{http_code}' "$controller/api/lifecycle/wake")" == 410 ]]
+            [[ "$(curl -sS --max-time 30 --request POST -o /dev/null -w '%{http_code}' https://chatrag.app/api/lifecycle/wake)" == 404 ]]
+          done
+          after="$(gcloud storage objects describe "gs://$bucket/lifecycle/activity.json" --format='value(generation)')"
+          echo "Retired wake activity generation before=$before after=$after"
+          [[ "$before" == "$after" ]]
+          code="$(curl -sS --max-time 60 --request POST -o "$RUNNER_TEMP/final-wake.json" -w '%{http_code}' https://chatrag.app/api/wake)"
+          [[ "$code" == 200 || "$code" == 202 ]]
+          jq -e 'has("ready")' "$RUNNER_TEMP/final-wake.json"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$CANDIDATE" --jq .object.sha
+          for service in chatrag chatrag-lifecycle; do
+            gcloud run services update-traffic "$service" "${args[@]}" --to-latest --remove-tags wake-cutover
+            gcloud run services describe "$service" "${args[@]}" --format=json | jq '{service:.metadata.name,serviceMin:(.metadata.annotations["run.googleapis.com/minScale"]//"0"),revisionMin:(.spec.template.metadata.annotations["autoscaling.knative.dev/minScale"]//"0")}'
+          done
+          trap - ERR
+          echo 'Verified: old Hosting route 404, old controller route 410, no activity updates, new Hosting wake accepted.'
