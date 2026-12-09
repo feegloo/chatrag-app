@@ -126,13 +126,13 @@ async function sqlRequest(method: 'GET' | 'PATCH', activationPolicy?: 'ALWAYS' |
   })
 }
 
-async function wakeDatabase() {
+async function wakeDatabase(): Promise<boolean | null> {
   const stopped = await updateActivity((state, now) => {
     state.lastActiveAt = now
     return state.stopLockUntil > now
   })
   await ensureWakeIdleCheck()
-  if (stopped) return false
+  if (stopped) return null
 
   const response = await sqlRequest('GET')
   if (!response.ok) throw new Error(`Cloud SQL status request failed (${response.status})`)
@@ -142,7 +142,10 @@ async function wakeDatabase() {
   }
   if (state.settings?.activationPolicy === 'NEVER') {
     const start = await sqlRequest('PATCH', 'ALWAYS')
-    if (!start.ok && start.status !== 409) {
+    // A conflicting stop/update has not accepted this wake yet. The client
+    // must retry POST instead of polling readiness on a still-stopped database.
+    if (start.status === 409) return null
+    if (!start.ok) {
       throw new Error(`Cloud SQL start request failed (${start.status})`)
     }
     return false
@@ -254,9 +257,10 @@ export async function lifecycleMiddleware(ctx: Context, next: Next) {
   }
   if (controller && ctx.method === 'POST' && ctx.path === '/api/wake') {
     const ready = await wakeDatabase()
-    ctx.status = ready ? 200 : 202
+    ctx.status = ready === null ? 503 : ready ? 200 : 202
+    if (ready === null) ctx.set('Retry-After', '5')
     ctx.set('Cache-Control', 'no-store')
-    ctx.body = { ready }
+    ctx.body = { ready: ready === true }
     return
   }
   if (controller && ctx.method === 'POST' && ctx.path === '/api/lifecycle/idle') {

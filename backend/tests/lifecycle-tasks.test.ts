@@ -107,6 +107,38 @@ describe('event-driven database lifecycle', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
+  it('does not acknowledge wake while a stop lock is active', async () => {
+    data.state.stopLockUntil = Date.now() + 60_000
+    const request = vi.fn(async () => Response.json({}))
+    vi.stubGlobal('fetch', request)
+    const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+    const ctx = context('/api/wake')
+    await lifecycleMiddleware(ctx as never, vi.fn())
+    expect(ctx.status).toBe(503)
+    expect(ctx.body).toEqual({ready:false})
+    expect(ctx.set).toHaveBeenCalledWith('Retry-After', '5')
+    expect(request.mock.calls.every(([url]) => String(url).includes('cloudtasks'))).toBe(true)
+  })
+
+  it('retries a wake rejected by a concurrent SQL stop rather than acknowledging it', async () => {
+    let conflict = true
+    const request = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('cloudtasks')) return Response.json({})
+      if (init?.method === 'PATCH') return Response.json({}, {status: conflict ? 409 : 200})
+      return Response.json({state:'RUNNABLE',settings:{activationPolicy:'NEVER'}})
+    })
+    vi.stubGlobal('fetch', request)
+    const { lifecycleMiddleware } = await import('../src/lifecycle.js')
+    const blocked = context('/api/wake')
+    await lifecycleMiddleware(blocked as never, vi.fn())
+    expect(blocked.status).toBe(503)
+    conflict = false
+    const accepted = context('/api/wake')
+    await lifecycleMiddleware(accepted as never, vi.fn())
+    expect(accepted.status).toBe(202)
+    expect(request.mock.calls.filter(([,init]) => init?.method === 'PATCH')).toHaveLength(2)
+  })
+
   it('schedules one delayed check across repeated readiness polls', async () => {
     const request = vi.fn(async (url: string) => {
       if (url.includes('cloudtasks')) return new Response('{}')

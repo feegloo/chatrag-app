@@ -38,6 +38,23 @@ describe('separate lifecycle activity signals', () => {
     ])
   })
 
+  it('retries an unaccepted wake during shutdown, then switches to read-only readiness', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const request = vi.fn()
+      .mockResolvedValueOnce({ status: 503, ok: false })
+      .mockResolvedValueOnce({ status: 202, ok: true, json: async () => ({ready:false}) })
+      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ready:true}) })
+    vi.stubGlobal('fetch', request)
+    const { waitForBackend } = await import('../../src/backendLifecycle')
+    const started = waitForBackend()
+    await vi.advanceTimersByTimeAsync(12_000)
+    await started
+    expect(request.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      ['/api/wake', 'POST'], ['/api/wake', 'POST'],
+      ['https://backend.test/api/lifecycle/ready', 'GET'],
+    ])
+  })
+
   it('shares the initial wake and coalesces interaction bursts into one signal per minute', async () => {
     const request = vi.fn(async (_url: string, _init?: RequestInit) => ({ status: 200, ok: true, json: async () => ({ ready: true }) }))
     vi.stubGlobal('fetch', request)
