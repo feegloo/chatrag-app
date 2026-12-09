@@ -52,6 +52,10 @@ jobs:
           current=db_url(main)
           if not current: raise SystemExit('Main service DATABASE_URL is not a literal environment value; no changes made')
           desired=target(current)
+          proposed=os.environ.get('SECRET_DATABASE_URL','')
+          proposed_target=target(proposed)
+          print(json.dumps({'proposedTargetMatchesCurrent':proposed_target==desired,'proposedPasswordPresent':bool(urllib.parse.urlsplit(proposed).password),'connectionStringChanged':proposed!=current}))
+          if proposed_target!=desired: raise SystemExit('New DATABASE_URL changes the database target; no mutation is authorized by this preflight')
           jobs=collection('/jobs','jobs')
           pools=collection('/workerPools','workerPools')
           matches=lambda item:target(db_url(item))==desired
