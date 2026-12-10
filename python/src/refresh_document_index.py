@@ -67,7 +67,7 @@ def replace_vectors(cursor, rows):
            FROM (VALUES %s) AS v(collection_name, chunk_id, embedding, metadata)
            WHERE r.collection_name = v.collection_name AND r.chunk_id = v.chunk_id""",
         rows,
-        page_size=len(rows),
+        page_size=32,
     )
 
 

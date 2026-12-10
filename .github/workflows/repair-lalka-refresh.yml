@@ -1,0 +1,62 @@
+name: Complete Lalka refresh with bounded database writes
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/repair-lalka-refresh.yml', '.github/scripts/repair-lalka-refresh.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: chatrag-lalka-refresh-recovery
+  cancel-in-progress: false
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install --quiet PyYAML
+      - name: Prepare the scoped recovery task
+        run: |
+          curl --fail --silent --show-error -X POST https://chatrag.app/api/wake -H 'Content-Type: application/json' -d '{}' >/dev/null
+          gcloud run jobs describe chatrag-index-on-demand --project="$PROJECT_ID" --region=europe-west1 --format=export > "$RUNNER_TEMP/lalka-repair.yaml"
+          python3 - <<'PY'
+          import os, pathlib, yaml
+          p = pathlib.Path(os.environ['RUNNER_TEMP']) / 'lalka-repair.yaml'
+          job = yaml.safe_load(p.read_text())
+          job['metadata']['name'] = 'chatrag-repair-lalka'
+          job['metadata'].pop('annotations', None)
+          task = job['spec']['template']['spec']['template']['spec']
+          task['maxRetries'] = 0
+          task['timeoutSeconds'] = '1800'
+          c = task['containers'][0]
+          c['command'] = ['/app/python/.venv/bin/python']
+          c['args'] = ['-c', "import sys; sys.path.insert(0, '/app/python/src');\n" + pathlib.Path('.github/scripts/repair-lalka-refresh.py').read_text()]
+          env = {e['name']: e for e in c.get('env', [])}
+          for name, value in {'OPENAI_EMBEDDING_MODEL': 'text-embedding-3-large', 'OPENAI_CHAT_MODEL': 'gpt-6.2-sol'}.items():
+              env[name] = {'name': name, 'value': value}
+          c['env'] = list(env.values())
+          p.write_text(yaml.safe_dump(job))
+          PY
+          gcloud run jobs replace "$RUNNER_TEMP/lalka-repair.yaml" --project="$PROJECT_ID" --region=europe-west1 --quiet
+      - name: Cancel the stalled write and complete the same PDF refresh
+        run: gcloud run jobs execute chatrag-repair-lalka --project="$PROJECT_ID" --region=europe-west1 --wait
+      - name: Read verified completion report
+        run: gcloud storage cat "gs://$GCS_BUCKET/indexing-artifacts/7oGhclnz27qE0gwf/embedding-large-refresh-v1.json"
+      - name: Remove isolated recovery task
+        if: always()
+        run: |
+          gcloud run jobs delete chatrag-repair-lalka --project="$PROJECT_ID" --region=europe-west1 --quiet || true
+          rm -f "$RUNNER_TEMP/lalka-repair.yaml"
