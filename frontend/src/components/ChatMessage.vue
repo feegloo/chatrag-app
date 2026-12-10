@@ -7,107 +7,133 @@
     <div class="message" :class="[msg.role, { 'welcome-message': isWelcome }]">
       <strong>{{ senderLabel }}</strong>
 
-      <!-- Action buttons (share / PDF / upload-more) — assistant messages only -->
-      <div v-if="msg.role === 'assistant' && msg.content" class="msg-actions">
-        <AppButton
-          v-if="showVisibility"
-          class="msg-action-btn conversation-visibility"
-          role="switch"
-          :aria-checked="isPublic"
-          aria-label="Public conversation"
-          :title="canChangeVisibility ? (isPublic ? 'Anyone with the token link can read and reply' : 'Private conversation') : 'Only the author can change visibility'"
-          :disabled="!canChangeVisibility || visibilityBusy"
-          @click="$emit('toggle-visibility')"
-        >
-          {{ isPublic ? '🌐 Public' : '🔒 Private' }}
-        </AppButton>
-        <AppButton
-          v-if="isFirstMessage && c4Ready"
-          class="msg-action-btn"
-          :title="mindMapLabel"
-          @click="$emit('show-c4')"
-        >
-          💡 {{ mindMapLabel }}
-        </AppButton>
-        <AppButton
-          v-if="isFirstMessage && wikiReady"
-          class="msg-action-btn"
-          title="View Knowledge Wiki"
-          @click="$emit('show-wiki')"
-        >
-          🗺️ Wiki
-        </AppButton>
+      <!-- Assistant actions and permission-controlled message editing. -->
+      <div v-if="(msg.role === 'assistant' && msg.content) || editable || editing" class="msg-actions">
+        <template v-if="msg.role === 'assistant' && !editing">
+          <AppButton
+            v-if="showVisibility"
+            class="msg-action-btn conversation-visibility"
+            role="switch"
+            :aria-checked="isPublic"
+            aria-label="Public conversation"
+            :title="canChangeVisibility ? (isPublic ? 'Anyone with the token link can read and reply' : 'Private conversation') : 'Only the author can change visibility'"
+            :disabled="!canChangeVisibility || visibilityBusy"
+            @click="$emit('toggle-visibility')"
+          >
+            {{ isPublic ? '🌐 Public' : '🔒 Private' }}
+          </AppButton>
+          <AppButton
+            v-if="isFirstMessage && c4Ready"
+            class="msg-action-btn"
+            :title="mindMapLabel"
+            @click="$emit('show-c4')"
+          >
+            💡 {{ mindMapLabel }}
+          </AppButton>
+          <AppButton
+            v-if="isFirstMessage && wikiReady"
+            class="msg-action-btn"
+            title="View Knowledge Wiki"
+            @click="$emit('show-wiki')"
+          >
+            🗺️ Wiki
+          </AppButton>
 
-        <a
-          :href="shareUrl"
-          class="msg-action-btn"
-          :title="shareCopied ? shareCopiedLabel : shareTitleLabel"
-          style="text-decoration: none;"
-          @click.prevent="shareMessage"
-        >
-          <svg
-            v-if="!shareCopied"
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
+          <a
+            :href="shareUrl"
+            class="msg-action-btn"
+            :title="shareCopied ? shareCopiedLabel : shareTitleLabel"
+            style="text-decoration: none;"
+            @click.prevent="shareMessage"
           >
-            <path d="M8 12H5a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5a2 2 0 0 0-2-2h-3" />
-            <polyline points="12 3 12 15" />
-            <polyline points="8 7 12 3 16 7" />
-          </svg>
-          <svg
-            v-else
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
+            <svg
+              v-if="!shareCopied"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M8 12H5a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5a2 2 0 0 0-2-2h-3" />
+              <polyline points="12 3 12 15" />
+              <polyline points="8 7 12 3 16 7" />
+            </svg>
+            <svg
+              v-else
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+            {{ shareCopied ? shareCopiedLabel : shareLabel }}
+          </a>
+          <AppButton
+            v-if="canDownloadPdf"
+            class="msg-action-btn"
+            title="Download PDF"
+            @click="downloadMessagePdf"
           >
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
-          {{ shareCopied ? shareCopiedLabel : shareLabel }}
-        </a>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            PDF
+          </AppButton>
+          <input
+            ref="uploadInput"
+            type="file"
+            multiple
+            style="display: none"
+            @change="onUploadFilesChange"
+          />
+        </template>
         <AppButton
-          v-if="canDownloadPdf"
-          class="msg-action-btn"
-          title="Download PDF"
-          @click="downloadMessagePdf"
+          v-if="editable || editing"
+          class="msg-action-btn message-edit-button"
+          :disabled="saving || (editing && (!draft.trim() || draft === originalContent))"
+          :title="editing ? editLabels.save : editLabels.edit"
+          @click="editing ? saveEdit() : startEdit()"
         >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="7 10 12 15 17 10" />
-            <line x1="12" y1="15" x2="12" y2="3" />
-          </svg>
-          PDF
+          <span aria-hidden="true">{{ editing ? '✓' : '✎' }}</span>
+          {{ saving ? editLabels.saving : editing ? editLabels.save : editLabels.edit }}
         </AppButton>
-        <input
-          ref="uploadInput"
-          type="file"
-          multiple
-          style="display: none"
-          @change="onUploadFilesChange"
+        <AppButton v-if="editing" class="msg-action-btn" :disabled="saving" @click="cancelEdit">
+          {{ editLabels.cancel }}
+        </AppButton>
+      </div>
+
+      <div v-if="editing" class="message-editor">
+        <textarea
+          ref="editorInput"
+          v-model="draft"
+          :aria-label="editLabels.edit"
+          :disabled="saving"
+          @keydown.esc.prevent="cancelEdit"
         />
+        <p v-if="editError" class="message-edit-error" role="alert">{{ editError }}</p>
       </div>
 
       <!-- Generating: image-gen announcement + progressive partial image -->
-      <div v-if="msg.role === 'assistant' && msg.generatingImage && !isWelcome">
+      <div v-else-if="msg.role === 'assistant' && msg.generatingImage && !isWelcome">
         <Transition name="generated-image-fade" mode="out-in">
           <GeneratedImageFrame
             v-if="msg.generatingImage && msg.imagePartialDataUrl"
@@ -374,9 +400,9 @@
  * parent pages (ConversationPage, SharedMessagePage, HomePage) work
  * without modification.
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ChatMessage, ConversationStatus } from '../api'
-import { getStorageUrl } from '../api'
+import { editConversationMessage, getStorageUrl } from '../api'
 import { getUserId } from '../utils/fingerprint'
 import { appReady } from '../composables/appReady'
 import { homeLang } from '../i18n/homeLocale'
@@ -416,6 +442,7 @@ const props = withDefaults(
     searchTerm?: string
     wikiReady?: boolean
     c4Ready?: boolean
+    canEdit?: boolean
     isOwner?: boolean
     isPublic?: boolean
     showVisibility?: boolean
@@ -442,7 +469,55 @@ const emit = defineEmits<{
   'show-wiki': []
   'show-c4': []
   'toggle-visibility': []
+  'message-edited': [message: { id: string; content: string }]
 }>()
+
+const editing = ref(false)
+const saving = ref(false)
+const draft = ref('')
+const originalContent = ref('')
+const editError = ref('')
+const editorInput = ref<HTMLTextAreaElement | null>(null)
+const editable = computed(() => Boolean(props.canEdit && props.msg.id && !props.msg.isParentMessage &&
+  !props.asking && !props.msg.generatingImage && !props.isTranslating))
+const editLabels = computed(() => homeLang.value === 'pl'
+  ? { edit: 'Edytuj', save: 'Zapisz', saving: 'Zapisywanie…', cancel: 'Anuluj',
+      error: 'Nie udało się zapisać. Spróbuj ponownie.', denied: 'Nie masz uprawnień do edycji.',
+      conflict: 'Wiadomość została zmieniona. Skopiuj swoje poprawki i odśwież konwersację.' }
+  : { edit: 'Edit', save: 'Save', saving: 'Saving…', cancel: 'Cancel',
+      error: 'Could not save. Please try again.', denied: 'You do not have permission to edit.',
+      conflict: 'This message has changed. Copy your edits and reload the conversation.' })
+
+async function startEdit() {
+  if (!editable.value) return
+  originalContent.value = props.msg.content
+  draft.value = props.msg.content
+  editError.value = ''
+  editing.value = true
+  await nextTick()
+  editorInput.value?.focus()
+}
+function cancelEdit() {
+  if (saving.value) return
+  editing.value = false
+  editError.value = ''
+}
+async function saveEdit() {
+  if (!editable.value || saving.value || !draft.value.trim() || draft.value === originalContent.value) return
+  saving.value = true
+  editError.value = ''
+  try {
+    const message = await editConversationMessage(props.conversationId, props.msg.id!, draft.value, originalContent.value)
+    emit('message-edited', message)
+    editing.value = false
+  } catch (error) {
+    const status = (error as { response?: { status?: number } }).response?.status
+    editError.value = status === 409 ? editLabels.value.conflict
+      : status === 403 ? editLabels.value.denied : editLabels.value.error
+  } finally {
+    saving.value = false
+  }
+}
 
 // Use storageConversationId for file URLs (threads point to parent's storage).
 const effectiveStorageId = computed(() => props.storageConversationId || props.conversationId)
@@ -1019,6 +1094,25 @@ function navigateFilePreview(delta: number) {
 </script>
 
 <style scoped>
+.message-editor { margin-top: 40px; }
+.message-editor textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 320px;
+  max-height: 75vh;
+  resize: vertical;
+  padding: 12px;
+  border: 1px solid #a78bfa;
+  border-radius: 8px;
+  background: #141821;
+  color: #e2e8f0;
+  font: inherit;
+  line-height: 1.6;
+}
+.message-edit-error { color: #fbbf24; }
+.message:focus-within .msg-actions { opacity: 1; }
+
 .user-text {
   white-space: pre-wrap;
   margin: 6px 0 0;

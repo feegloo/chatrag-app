@@ -50,3 +50,11 @@ export async function getBulkStoredTranslations(
     return new Map()
   }
 }
+
+export async function clearStoredMessageTranslations(messageId: string): Promise<void> {
+  try {
+    await TranslationsTable.removeForMessage(messageId)
+  } catch {
+    // Cache persistence is best effort, just like get/set above.
+  }
+}

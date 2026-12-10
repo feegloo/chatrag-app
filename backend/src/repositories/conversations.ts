@@ -425,6 +425,22 @@ export async function updateConversationMessageContent(
   await query(`UPDATE conversation_messages SET content = $2 WHERE id = $1`, [messageId, content])
 }
 
+/** Update only a visible message belonging to this conversation, without losing concurrent edits. */
+export async function editConversationMessage(
+  conversationId: string,
+  messageId: string,
+  content: string,
+  originalContent: string,
+): Promise<boolean> {
+  const result = await query(
+    `UPDATE conversation_messages SET content = $3
+     WHERE id = $1 AND conversation_id = $2 AND content = $4 AND is_internal = FALSE
+     RETURNING id`,
+    [messageId, conversationId, content, originalContent],
+  )
+  return result.rows.length > 0
+}
+
 export async function getMessageById(messageId: string) {
   const msgResult = await query<ConversationMessageRecord & { display_name: string | null }>(
     `SELECT m.id, m.conversation_id, m.role, m.content, m.citations_json, c.display_name

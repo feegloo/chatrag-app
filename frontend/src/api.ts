@@ -752,3 +752,15 @@ export async function setConversationVisibility(conversationId: string, isPublic
   })
   return response.data as { conversationId: string; isPublic: boolean }
 }
+
+/** Edit the canonical Markdown without changing citations, IDs, or reply threads. */
+export async function editConversationMessage(
+  conversationId: string,
+  messageId: string,
+  content: string,
+  originalContent: string,
+): Promise<{ id: string; content: string }> {
+  const response = await api.patch(`/conversations/${conversationId}/messages/${messageId}`,
+    { content, originalContent }, { headers: authHeaders(conversationId) })
+  return response.data
+}

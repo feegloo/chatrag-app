@@ -16,6 +16,13 @@ vi.mock('../src/db.js', () => ({ query: vi.fn(async (sql: string, values: unknow
     state.messages.push({ id: values[0], conversation_id: values[1], role: values[2], content: values[3], citations_json: JSON.parse(values[4] as string), user_id: 0 })
     return { rows: [] }
   }
+  if (sql.startsWith('UPDATE conversation_messages SET content = $3')) {
+    const message = state.messages.find(m => m.id === values[0] && m.conversation_id === values[1] && m.content === values[3] && !m.is_internal)
+    if (!message) return { rows: [] }
+    message.content = values[2]
+    return { rows: [{ id: message.id }] }
+  }
+  if (sql.includes('SELECT m.id, m.conversation_id')) return { rows: state.messages.filter(m => m.id === values[0]) }
   if (sql.includes('COUNT(')) return { rows: [] }
   if (sql.includes('FROM conversations') && sql.includes('WHERE id = $1')) return { rows: [{ id: state.id, display_name: 'Visibility test', is_public: state.isPublic, status: 'ready', storage_namespace: state.id, vector_collection_name: 'test', parent_message_id: null, parent_conversation_id: null }] }
   if (sql.includes('FROM conversation_messages') && !sql.includes('internal_kind')) return { rows: state.messages }
@@ -86,5 +93,46 @@ describe('conversation public/private access', () => {
     expect((await request(app).get(url()).set('x-conversation-share-token', 'owner-secret')).body.messages).toHaveLength(1)
     expect((await request(app).post('/ask').set('x-conversation-share-token', 'owner-secret').send({ conversationId: state.id, question: 'No longer allowed' })).status).toBe(403)
     expect(state.messages).toHaveLength(5)
+  })
+})
+
+
+describe('message editing', () => {
+  const editUrl = () => url() + '/messages/welcome123456789'
+  it('lets owners and editors save exact Markdown while preserving citations and identity', async () => {
+    const citations = [{ fileName: 'lalka.pdf', chunkId: 'original', citationNumber: 4 }]
+    state.messages[0].citations_json = citations
+    for (const token of ['owner-secret', 'editor-secret']) {
+      const originalContent = state.messages[0].content
+      const content = `## Poprawiony odcinek\n\nTekst [source:4] ${token}`
+      const result = await request(app).patch(editUrl()).set('x-conversation-token', token).send({ content, originalContent })
+      expect(result.status).toBe(200)
+      expect(result.body).toEqual({ id: 'welcome123456789', content })
+      expect(state.messages[0].citations_json).toBe(citations)
+      expect(state.messages).toHaveLength(3)
+      expect((await request(app).get(url()).set('x-conversation-token', token)).body.messages[0].content).toBe(content)
+    }
+  })
+  it('rejects viewers, invalid credentials and public share tokens', async () => {
+    state.isPublic = true
+    for (const headers of [{}, { 'x-conversation-token': 'wrong' }, { 'x-conversation-share-token': 'owner-secret' }]) {
+      const result = await request(app).patch(editUrl()).set(headers).send({ content: 'Unauthorized', originalContent: 'Document introduction' })
+      expect(result.status).toBe(403)
+    }
+    expect(state.messages[0].content).toBe('Document introduction')
+  })
+  it('does not edit a message from another conversation', async () => {
+    state.messages[0].conversation_id = 'anotherconversation'
+    expect((await request(app).patch(editUrl()).set('x-conversation-token', 'owner-secret').send({ content: 'Wrong conversation', originalContent: 'Document introduction' })).status).toBe(404)
+    expect(state.messages[0].content).toBe('Document introduction')
+  })
+  it('rejects invalid input and stale edits without overwriting content', async () => {
+    for (const content of ['', '  ', 12, null]) {
+      expect((await request(app).patch(editUrl()).set('x-conversation-token', 'owner-secret').send({ content, originalContent: 'Document introduction' })).status).toBe(400)
+    }
+    expect((await request(app).patch(editUrl()).set('x-conversation-token', 'owner-secret').send({ content: 'New', originalContent: 'Stale content' })).status).toBe(409)
+    expect(state.messages[0].content).toBe('Document introduction')
+    state.messages[0].is_internal = true
+    expect((await request(app).patch(editUrl()).set('x-conversation-token', 'owner-secret').send({ content: 'New', originalContent: 'Document introduction' })).status).toBe(409)
   })
 })

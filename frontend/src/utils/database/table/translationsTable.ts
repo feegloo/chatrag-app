@@ -36,3 +36,8 @@ export async function getBulk(
   })
   return result
 }
+
+/** Invalidate every language when the canonical message is edited. */
+export async function removeForMessage(messageId: string): Promise<void> {
+  await table().filter((record) => record.messageId === messageId).delete()
+}

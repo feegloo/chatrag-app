@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import ChatMessage from '../../src/components/ChatMessage.vue'
+import { editConversationMessage } from '../../src/api'
 import { homeLang } from '../../src/i18n/homeLocale'
 import { vDropdownHideSpy } from '../setup'
 
 vi.mock('../../src/api', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>
-  return { ...actual, getStorageUrl: (_cid: string, name: string) => `/files/${name}` }
+  return { ...actual, editConversationMessage: vi.fn(), getStorageUrl: (_cid: string, name: string) => `/files/${name}` }
 })
 
 // Stub the database so MessageContent.vue's restoreChecklistState() calls don't
@@ -29,6 +30,45 @@ function baseProps() {
 }
 
 describe('ChatMessage', () => {
+  it('edits the raw Markdown, saves only on request, and retains citation markers', async () => {
+    const content = '## Episode\nText [source:4]'
+    const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, msg: { id: 'message123456789', role: 'assistant', content } } })
+    await wrapper.get('.message-edit-button').trigger('click')
+    expect(wrapper.get('textarea').element.value).toBe(content)
+    expect(wrapper.get('.message-edit-button').attributes('disabled')).toBeDefined()
+    await wrapper.get('textarea').setValue(content + '\nCorrection')
+    vi.mocked(editConversationMessage).mockResolvedValueOnce({ id: 'message123456789', content: content + '\nCorrection' })
+    await wrapper.get('.message-edit-button').trigger('click')
+    await flushPromises()
+    expect(editConversationMessage).toHaveBeenLastCalledWith('abc123', 'message123456789', content + '\nCorrection', content)
+    expect(wrapper.emitted('message-edited')?.[0]).toEqual([{ id: 'message123456789', content: content + '\nCorrection' }])
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps unsaved text on API error and lets Escape discard it', async () => {
+    const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, msg: { id: 'message123456789', role: 'assistant', content: 'Original' } } })
+    await wrapper.get('.message-edit-button').trigger('click')
+    await wrapper.get('textarea').setValue('Correction')
+    vi.mocked(editConversationMessage).mockRejectedValueOnce({ response: { status: 409 } })
+    await wrapper.get('.message-edit-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('textarea').element.value).toBe('Correction')
+    expect(wrapper.get('[role="alert"]').text()).not.toBe('')
+    expect(wrapper.emitted('message-edited')).toBeUndefined()
+    await wrapper.get('textarea').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not offer editing without permission, for inherited messages or during generation', () => {
+    for (const extra of [{}, { canEdit: true, asking: true }, { canEdit: true, msg: { id: 'message123456789', role: 'assistant' as const, content: 'Inherited', isParentMessage: true } }]) {
+      const wrapper = mount(ChatMessage, { props: { ...baseProps(), msg: { id: 'message123456789', role: 'assistant', content: 'Text' }, ...extra } })
+      expect(wrapper.find('.message-edit-button').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  })
+
   it('shows the conversation visibility switch only where requested and lets the owner toggle it', async () => {
     const wrapper = mount(ChatMessage, { props: { ...baseProps(), showVisibility: true, isPublic: false, canChangeVisibility: true } })
     const toggle = wrapper.get('[role="switch"]')

@@ -18,6 +18,7 @@ import {
   getConversationSummaries,
   insertConversationMessage,
   getMessageById,
+  editConversationMessage,
   updateFileMetadata,
   resolveUserByFingerprint,
   getThreadsForMessage,
@@ -825,6 +826,48 @@ conversationsRouter.patch('/conversations/:conversationId/name', async (ctx) => 
 
   await updateConversationDisplayName(conversationId, parsed.data.displayName)
   ctx.body = { displayName: parsed.data.displayName }
+})
+
+// Credentials are checked against the actual conversation, never a shared message link.
+const editMessageSchema = z.object({
+  content: z.string().max(500_000).refine((value) => value.trim().length > 0),
+  originalContent: z.string().max(500_000),
+})
+
+conversationsRouter.patch('/conversations/:conversationId/messages/:messageId', async (ctx) => {
+  const { conversationId, messageId } = ctx.params
+  const role = await resolveConversationRole(conversationId, getConversationToken(ctx), ctx.get('x-conversation-share-token'))
+  if (role !== 'owner' && role !== 'editor') {
+    ctx.status = 403
+    ctx.body = { error: 'Only owner or editor can edit messages' }
+    return
+  }
+  if (!SHORT_ID_RE.test(messageId)) {
+    ctx.status = 400
+    ctx.body = { error: 'Invalid message ID' }
+    return
+  }
+  const parsed = editMessageSchema.safeParse(ctx.request.body)
+  if (!parsed.success) {
+    ctx.status = 400
+    ctx.body = { error: 'Invalid message content' }
+    return
+  }
+  const message = await getMessageById(messageId)
+  if (!message || message.conversation_id !== conversationId) {
+    ctx.status = 404
+    ctx.body = { error: 'Message not found in this conversation' }
+    return
+  }
+  const { content, originalContent } = parsed.data
+  if (!await editConversationMessage(conversationId, messageId, content, originalContent)) {
+    ctx.status = 409
+    ctx.body = { error: 'Message changed. Reload the conversation before editing again.' }
+    return
+  }
+  emitConversationEvent(conversationId, { event: 'message_updated', data: { messageId } })
+  ctx.set('Cache-Control', 'private, no-store')
+  ctx.body = { id: messageId, content }
 })
 
 const batchSchema = z.object({

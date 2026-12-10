@@ -140,6 +140,8 @@
             :search-highlighted="isSearchHit(msg, index)"
             :search-term="searchTermFromRoute"
             :is-owner="status.role === 'owner' || status.role === 'editor'"
+            :can-edit="(status.role === 'owner' || status.role === 'editor') && status.status === 'ready' && originalMessages.size === 0 && !isTranslating"
+            @message-edited="onMessageEdited"
             @select-question="
               (q: string) => {
                 question = q
@@ -275,7 +277,7 @@ import { useSSE } from '../composables/useGlobalSSE'
 import { IMAGE_GEN_REGEX } from '../utils/markdown'
 import { homeT, homeLang } from '../i18n/homeLocale'
 import { getStoredConversationLanguage } from '../utils/conversationLanguage'
-import { getBulkStoredTranslations } from '../utils/translationStorage'
+import { clearStoredMessageTranslations, getBulkStoredTranslations } from '../utils/translationStorage'
 import { extractPastedFiles } from '../composables/useFilePaste'
 import { translateMindmapCode } from '../utils/mindmapTranslation'
 import LanguageToggleComponent from '../components/LanguageToggle.vue'
@@ -456,6 +458,10 @@ watch(sseEvent, (evt) => {
       totalPages.value = (evt.data.total as number) ?? totalPages.value
       break
     case 'visibility_changed':
+      loadConversation()
+      break
+    case 'message_updated':
+      void clearStoredMessageTranslations(String(evt.data.messageId || ''))
       loadConversation()
       break
     case 'message_appended':
@@ -797,6 +803,7 @@ async function doLoadConversation() {
       for (let i = 0; i < stableServerMessages.length; i++) {
         const srv = stableServerMessages[i]
         const local = messages.value[i]
+        if (srv.id === local.id) local.content = srv.content
         if (srv.uploadedFileNames?.length && !local.uploadedFileNames?.length) {
           local.uploadedFileNames = srv.uploadedFileNames
         }
@@ -807,6 +814,13 @@ async function doLoadConversation() {
   if (initialMessageCount.value === Infinity) {
     initialMessageCount.value = messages.value.length
   }
+}
+
+function onMessageEdited(updated: { id: string; content: string }) {
+  const message = messages.value.find((item) => item.id === updated.id)
+  if (message) message.content = updated.content
+  void clearStoredMessageTranslations(updated.id)
+  window.dispatchEvent(new CustomEvent('conversation-updated'))
 }
 
 async function onReload() {
