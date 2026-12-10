@@ -18,11 +18,21 @@ with psycopg2.connect(os.environ['DATABASE_URL'], connect_timeout=15) as conn:
         messages = cur.fetchall()
         cur.execute("SELECT id FROM conversation_messages WHERE conversation_id=%s AND ((is_internal=TRUE AND internal_kind='wiki') OR (is_internal=FALSE AND citations_json ? '_uploadedFileNames'))", (cid,))
         derived = {r[0] for r in cur.fetchall()}
+        cur.execute("""SELECT state, wait_event_type, wait_event,
+            round(extract(epoch from (now()-query_start)))::int,
+            CASE WHEN query LIKE 'SELECT pg_try_advisory_lock%' THEN 'refresh_lock'
+                 WHEN query LIKE 'UPDATE rag_vectors%' THEN 'vector_update'
+                 WHEN query LIKE 'SELECT chunk_id%' THEN 'read_vectors'
+                 ELSE 'other' END
+            FROM pg_stat_activity WHERE usename=current_user AND pid<>pg_backend_pid()
+            ORDER BY query_start""")
+        activity = cur.fetchall()
 
 def source(rows):
     return [[r[0], r[1], {k:v for k,v in r[2].items() if k != '_embedding_model'}] for r in rows]
 
 result = {
+    'database_activity': activity,
     'chunks': len(rows),
     'models': dict(Counter(f'{r[2].get("_embedding_model", "legacy")}:{r[3]}' for r in rows)),
     'source_ids_text_pages_preserved': source(rows) == source(before['chunks']),
