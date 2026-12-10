@@ -1,0 +1,22 @@
+name: Inspect Lalka refresh progress
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/inspect-lalka-refresh.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read current refresh task logs
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="chatrag-refresh-lalka"' --project="$PROJECT_ID" --freshness=2h --limit=60 --format='value(timestamp,textPayload)'
