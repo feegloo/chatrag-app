@@ -4,7 +4,7 @@
     :class="[msg.role, { 'search-hit': searchHighlighted }]"
     :data-message-id="msg.id || ''"
   >
-    <div class="message" :class="[msg.role, { 'welcome-message': isWelcome }]">
+    <div class="message" :class="[msg.role, { 'welcome-message': isWelcome, 'is-editing': editing }]">
       <strong>{{ senderLabel }}</strong>
 
       <!-- Assistant actions and permission-controlled message editing. -->
@@ -1094,7 +1094,17 @@ function navigateFilePreview(delta: number) {
 </script>
 
 <style scoped>
-.message-editor { margin-top: 40px; }
+/* The message is a flex item whose normal width is determined by its content.
+   A textarea alone has a small intrinsic width, so expand its bubble explicitly. */
+.message.is-editing {
+  width: 100%;
+  box-sizing: border-box;
+}
+.message-editor {
+  width: 100%;
+  min-width: 0;
+  margin-top: 40px;
+}
 .message-editor textarea {
   display: block;
   width: 100%;
