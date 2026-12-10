@@ -13,6 +13,7 @@ jobs:
     env:
       PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
       REGION: europe-west1
+      GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,7 +70,7 @@ jobs:
       - name: Read verification summary
         if: always()
         run: |
-          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="chatrag-refresh-lalka"' --project="$PROJECT_ID" --freshness=45m --limit=40 --format='value(textPayload)' | tail -40
+          gcloud storage cat "gs://$GCS_BUCKET/indexing-artifacts/7oGhclnz27qE0gwf/embedding-large-refresh-v1.json"
       - name: Remove isolated task and transient configuration
         if: always()
         run: |
