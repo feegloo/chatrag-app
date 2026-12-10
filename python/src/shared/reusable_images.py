@@ -32,7 +32,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from .vector_store import _embed_single_cached, get_client
+from .vector_store import _embed_single_cached, collection_embedding_model, get_client
 
 logger = logging.getLogger(__name__)
 
@@ -90,8 +90,10 @@ def register_image(
 
     collection = _collection()
     embed_text = _build_embed_text(user_prompt=user_prompt, image_prompt=image_prompt or "")
-    vector = list(_embed_single_cached(embed_text))
+    model = collection_embedding_model(collection)
+    vector = list(_embed_single_cached(embed_text, model))
     metadata: dict[str, Any] = {
+        "_embedding_model": model,
         "conversation_id": conversation_id,
         "storage_namespace": storage_namespace,
         "file_name": file_name,
@@ -163,7 +165,8 @@ def find_reusable_image(
     if collection.count() == 0:
         return None
 
-    vector = list(_embed_single_cached(query_text))
+    model = collection_embedding_model(collection)
+    vector = list(_embed_single_cached(query_text, model))
     result = collection.query(
         query_embeddings=[vector],
         n_results=top_k,

@@ -116,12 +116,12 @@ def _embedding_model() -> str:
     return settings.openai_embedding_model
 
 
-def embed_texts(texts: list[str]) -> list[list[float]]:
+def embed_texts(texts: list[str], model: str | None = None) -> list[list[float]]:
     """Embed texts using the configured provider (OpenAI or Ollama)."""
     if not texts:
         return []
     client = _get_openai_client()
-    model = _embedding_model()
+    model = model or _embedding_model()
 
     with sentry_sdk.start_span(op="embedding", name=f"embed {len(texts)} texts") as span:
         span.set_data("count", len(texts))
@@ -206,9 +206,29 @@ def _build_token_aware_batches(texts: list[str]) -> list[tuple[int, list[str]]]:
 
 
 @lru_cache(maxsize=128)
-def _embed_single_cached(text: str) -> tuple[float, ...]:
+def _embed_single_cached(text: str, model: str | None = None) -> tuple[float, ...]:
     """Cache embedding for a single text (used for repeated query lookups)."""
-    return tuple(embed_texts([text])[0])
+    return tuple((embed_texts([text], model=model) if model else embed_texts([text]))[0])
+
+
+def collection_embedding_model(collection) -> str:
+    """Use each index's original semantic space, including legacy small indexes."""
+    from .postgres_vectors import PostgresVectorCollection, resolve_embedding_model
+
+    if isinstance(collection, PostgresVectorCollection):
+        return collection.embedding_model() or _embedding_model()
+    if collection.count() == 0:
+        return _embedding_model()
+    sample = collection.peek(limit=1)
+    metadata = (sample.get("metadatas") or [{}])[0] or {}
+    if metadata.get("_embedding_model"):
+        return metadata["_embedding_model"]
+    if get_settings().llm_provider != "openai":
+        return _embedding_model()
+    embeddings = sample.get("embeddings")
+    if embeddings is None or len(embeddings) == 0:
+        raise ValueError("Cannot determine embedding model of existing index")
+    return resolve_embedding_model(None, len(embeddings[0]))
 
 
 def delete_collection(collection_name: str) -> None:
@@ -246,6 +266,7 @@ def upsert_chunks(collection_name: str, conversation_id: str, chunks: list[Chunk
     client = get_client()
     collection = client.get_or_create_collection(name=collection_name)
 
+    model = collection_embedding_model(collection)
     logger.info("Embedding and writing %d chunks in batches", len(chunks))
     with sentry_sdk.start_span(
         op="processing.create_embeddings", name=f"create embeddings for {len(chunks)} chunks"
@@ -260,13 +281,14 @@ def upsert_chunks(collection_name: str, conversation_id: str, chunks: list[Chunk
                     "section": chunk.section or "",
                     "page": chunk.page if chunk.page is not None else -1,
                     **chunk.metadata,
+                    "_embedding_model": model,
                 }
                 for chunk in batch
             ]
             collection.upsert(
                 ids=[chunk.chunk_id for chunk in batch],
                 documents=docs,
-                embeddings=embed_texts(docs),
+                embeddings=embed_texts(docs, model=model),
                 metadatas=metadatas,
             )
     logger.info("Finished writing %d indexed chunks", len(chunks))
@@ -316,11 +338,19 @@ def query_chunks(
         )
         return []
 
-    query_vector = list(_embed_single_cached(question))
+    from .postgres_vectors import EmbeddingModelChanged
 
-    if HYBRID_RETRIEVAL_ENABLED:
-        return _query_chunks_hybrid(collection, query_vector, top_k, max_distance)
-    return _query_chunks_l2(collection, query_vector, top_k, max_distance)
+    for attempt in range(2):
+        model = collection_embedding_model(collection)
+        query_vector = list(_embed_single_cached(question, model))
+        try:
+            if HYBRID_RETRIEVAL_ENABLED:
+                return _query_chunks_hybrid(collection, query_vector, top_k, max_distance)
+            return _query_chunks_l2(collection, query_vector, top_k, max_distance)
+        except EmbeddingModelChanged:
+            if attempt:
+                raise
+    raise RuntimeError("Index model changed repeatedly")
 
 
 def _query_chunks_l2(

@@ -9,7 +9,7 @@ class TestGetSettings:
         with patch.dict(os.environ, {}, clear=True):
             settings = get_settings()
             assert settings.chroma_mode == "local"
-            assert settings.openai_embedding_model == "text-embedding-3-small"
+            assert settings.openai_embedding_model == "text-embedding-3-large"
 
     def test_custom_models(self):
         with patch.dict(

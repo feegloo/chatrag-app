@@ -16,6 +16,19 @@ def _cursor(database_url):
         connection.close()
 
 
+class EmbeddingModelChanged(RuntimeError):
+    """An atomic index refresh committed while a query was being embedded."""
+
+
+def resolve_embedding_model(model, dimensions):
+    if model:
+        return model
+    legacy = {1536: "text-embedding-3-small", 3072: "text-embedding-3-large"}
+    if dimensions not in legacy:
+        raise ValueError(f"Unknown legacy embedding dimensions: {dimensions}")
+    return legacy[dimensions]
+
+
 class PostgresVectorClient:
     def __init__(self, database_url):
         self.database_url = database_url
@@ -32,6 +45,17 @@ class PostgresVectorCollection:
     def __init__(self, database_url, name):
         self.database_url = database_url
         self.name = name
+
+    def embedding_model(self):
+        with _cursor(self.database_url) as cursor:
+            cursor.execute(
+                """SELECT DISTINCT metadata->>'_embedding_model', vector_dims(embedding)
+                   FROM rag_vectors WHERE collection_name = %s""", (self.name,)
+            )
+            models = {resolve_embedding_model(model, dims) for model, dims in cursor.fetchall()}
+            if len(models) > 1:
+                raise ValueError("Collection contains incompatible embedding models")
+            return next(iter(models), None)
 
     def count(self):
         with _cursor(self.database_url) as cursor:
@@ -78,7 +102,15 @@ class PostgresVectorCollection:
     def query(self, *, query_embeddings, n_results, include):
         result = {field: [] for field in ("ids", *include)}
         with _cursor(self.database_url) as cursor:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             for embedding in query_embeddings:
+                cursor.execute(
+                    "SELECT vector_dims(embedding) FROM rag_vectors "
+                    "WHERE collection_name = %s LIMIT 1", (self.name,)
+                )
+                sample = cursor.fetchone()
+                if sample and sample[0] != len(embedding):
+                    raise EmbeddingModelChanged("Retry query using the refreshed index model")
                 cursor.execute(
                     """
                     SELECT chunk_id, document, metadata, embedding::text,

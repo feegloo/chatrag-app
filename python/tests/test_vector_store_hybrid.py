@@ -88,6 +88,7 @@ def _mock_collection(count: int, query_result: dict) -> MagicMock:
     col = MagicMock()
     col.count.return_value = count
     col.query.return_value = query_result
+    col.peek.return_value = {"metadatas": [{"_embedding_model": "text-embedding-3-small"}]}
     return col
 
 
