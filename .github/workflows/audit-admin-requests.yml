@@ -1,0 +1,44 @@
+name: Audit suspicious admin requests read only
+on:
+  push:
+    branches: [chatrag-cost-runtime]
+    paths: ['.github/workflows/audit-admin-requests.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read sanitized request metadata without invoking the application
+        env:
+          PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json,os,subprocess,datetime,collections,urllib.parse
+          now=datetime.datetime.now(datetime.timezone.utc)
+          base='(resource.type="cloud_run_revision" OR resource.type="firebase_domain")'
+          scope='(httpRequest.remoteIp="173.46.80.111" OR httpRequest.requestUrl:"/api/debug/sql")'
+          windows=[
+            ('before_rotation','timestamp>="2026-12-09T18:00:00Z" AND timestamp<"2026-12-09T20:13:00Z"'),
+            ('after_rotation','timestamp>="2026-12-09T20:13:00Z"'),
+            ('last_hour','timestamp>="'+(now-datetime.timedelta(hours=1)).isoformat()+'"')]
+          print('OBSERVED_AT='+now.isoformat())
+          for name,window in windows:
+            p=subprocess.run(['gcloud','logging','read',base+' AND '+scope+' AND '+window,'--project',os.environ['PROJECT_ID'],'--limit=20000','--order=desc','--format=json'],capture_output=True,text=True)
+            if p.returncode:
+              print(json.dumps({'window':name,'readFailed':True,'error':p.stderr[:1200]}));continue
+            entries=json.loads(p.stdout)
+            groups={}
+            for e in entries:
+              h=e.get('httpRequest',{});u=urllib.parse.urlsplit(h.get('requestUrl',''))
+              key=(e.get('resource',{}).get('labels',{}).get('service_name','firebase'),h.get('remoteIp'),h.get('requestMethod'),u.hostname,u.path,h.get('status'),h.get('userAgent'))
+              if key not in groups: groups[key]={'service':key[0],'ip':key[1],'method':key[2],'host':key[3],'path':key[4],'status':key[5],'userAgent':key[6],'count':0,'oldest':e.get('timestamp'),'newest':e.get('timestamp'),'sampleTimes':[]}
+              g=groups[key];g['count']+=1;g['oldest']=min(g['oldest'],e['timestamp']);g['newest']=max(g['newest'],e['timestamp'])
+              if len(g['sampleTimes'])<5:g['sampleTimes'].append(e['timestamp'])
+            print(json.dumps({'window':name,'entries':len(entries),'potentiallyTruncated':len(entries)==20000,'groups':list(groups.values())}))
+          PY
