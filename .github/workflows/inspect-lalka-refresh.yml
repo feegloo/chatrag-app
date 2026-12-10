@@ -11,12 +11,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Read current refresh task logs
+      - name: Read verified refresh report
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
         run: |
-          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="chatrag-refresh-lalka"' --project="$PROJECT_ID" --freshness=2h --limit=60 --format='value(timestamp,textPayload)'
+          gcloud run jobs executions list --job=chatrag-refresh-lalka --project="$PROJECT_ID" --region=europe-west1 --limit=1 --format='json(name,status.conditions,status.startTime,status.completionTime)'
+          if gcloud storage cat "gs://$GCS_BUCKET/indexing-artifacts/7oGhclnz27qE0gwf/embedding-large-refresh-v1.json" > "$RUNNER_TEMP/refresh-result.json" 2>/dev/null; then
+            cat "$RUNNER_TEMP/refresh-result.json"
+          else
+            gcloud storage cat "gs://$GCS_BUCKET/indexing-artifacts/7oGhclnz27qE0gwf/before-embedding-large-v1.json" > "$RUNNER_TEMP/refresh-before.json"
+            python3 - <<'PY'
+          import json, os, pathlib
+          d = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'refresh-before.json').read_text())
+          print(json.dumps({'snapshot_chunks': len(d['chunks']), 'snapshot_messages': len(d['messages']), 'result': 'not finished'}))
+          PY
+          fi
