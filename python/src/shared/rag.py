@@ -10,7 +10,7 @@ from typing import Any
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 
-from .chapters import ChapterInfo, chapters_from_serializable
+from .chapter_context import extract_chapter_context
 from .config import get_settings, uses_gpt_62
 from .lang_detect import detect_language as _detect_language
 from .languages import LANG_NAMES as _LANG_NAMES
@@ -919,110 +919,12 @@ _CHAPTER_CONTEXT_MAX_CHARS = 60_000
 
 
 def _extract_chapter_context(storage_dir: str | None, rows: list[dict]) -> str:
-    """Extract full chapter text for the most relevant matching chapter.
-
-    Finds the chapter that appears most frequently in the top matching chunks,
-    then returns all pages of that chapter in order. This gives the model
-    broader narrative/structural context beyond individual matched pages.
-    """
-    if not storage_dir or not rows:
-        return ""
     try:
-        # Load chapter data
-        chapters_path = Path(storage_dir) / "_chapters.json"
-        if not chapters_path.exists():
-            return ""
-        chapters_data: dict[str, list[dict]] = json.loads(
-            chapters_path.read_text(encoding="utf-8")
-        )
-        if not chapters_data:
-            return ""
-
-        # Load raw text for page extraction
-        raw_path = Path(storage_dir) / "_raw_text.json"
-        if not raw_path.exists():
-            return ""
-        raw_data: dict[str, str] = json.loads(raw_path.read_text(encoding="utf-8"))
-
-        # Count chapter occurrences across matching chunks (weighted by rank)
-        chapter_scores: dict[tuple[str, int], float] = {}  # (file_name, chapter_nr) -> score
-        for rank, row in enumerate(rows):
-            chapter_nr = row.get("chapter_number")
-            fname = row.get("file_name", "")
-            if chapter_nr is None or not fname:
-                continue
-            key = (fname, chapter_nr)
-            # Higher-ranked matches (lower index) get more weight
-            weight = 1.0 / (rank + 1)
-            chapter_scores[key] = chapter_scores.get(key, 0.0) + weight
-
-        if not chapter_scores:
-            return ""
-
-        # Pick the highest-scoring chapter
-        best_key = max(chapter_scores, key=chapter_scores.get)
-        best_fname, best_chapter_nr = best_key
-
-        # Find chapter info
-        file_chapters = chapters_data.get(best_fname, [])
-        chapters = chapters_from_serializable(file_chapters)
-        target_chapter: ChapterInfo | None = None
-        for ch in chapters:
-            if ch.number == best_chapter_nr:
-                target_chapter = ch
-                break
-
-        if not target_chapter:
-            return ""
-
-        # Extract all pages of the chapter from raw text
-        raw = raw_data.get(best_fname, "")
-        if not raw:
-            return ""
-
-        _page_header_re = re.compile(r"^# Page (\d+)$", re.MULTILINE)
-        headers = list(_page_header_re.finditer(raw))
-        if not headers:
-            return ""
-
-        page_texts: dict[int, str] = {}
-        for idx, match in enumerate(headers):
-            page_num = int(match.group(1))
-            start = match.start()
-            end = headers[idx + 1].start() if idx + 1 < len(headers) else len(raw)
-            page_texts[page_num] = raw[start:end].strip()
-
-        # Collect pages in the chapter range
-        parts: list[str] = []
-        for page_num in range(target_chapter.start_page, target_chapter.end_page + 1):
-            text = page_texts.get(page_num)
-            if text:
-                parts.append(text)
-
-        if not parts:
-            return ""
-
-        combined = "\n\n".join(parts)
-        if len(combined) > _CHAPTER_CONTEXT_MAX_CHARS:
-            combined = combined[:_CHAPTER_CONTEXT_MAX_CHARS] + "\n\n[... chapter truncated]"
-
-        ch_display = target_chapter.title
-        if target_chapter.chapter_name and target_chapter.chapter_name.lower() != target_chapter.title.lower():
-            ch_display += f" — {target_chapter.chapter_name}"
-        header = (
-            f'[Full Chapter {target_chapter.number}: "{ch_display}" '
-            f"of {best_fname}, pages {target_chapter.start_page}-{target_chapter.end_page}]"
-        )
-        result = f"{header}\n\n{combined}"
-        logger.info(
-            f"📖 Extracted chapter {target_chapter.number} ({target_chapter.title}) "
-            f"from {best_fname}: pages {target_chapter.start_page}-{target_chapter.end_page}, "
-            f"{len(result)} chars"
-        )
-        return result
-    except Exception as e:
-        logger.warning(f"⚠️ Failed to extract chapter context: {e}")
+        return extract_chapter_context(storage_dir, rows, _CHAPTER_CONTEXT_MAX_CHARS)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        logger.warning("Failed to extract chapter context: %s", error)
         return ""
+
 
 
 def _trim_prompt_to_budget(

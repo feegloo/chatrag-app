@@ -12,6 +12,7 @@ from .chapters import (
     build_page_to_chapter_map,
     chapters_to_serializable,
     detect_chapters,
+    enrich_chunk_chapter,
 )
 from .chunkers import Chunk, split_into_chunks
 from .cloud_dispatch import is_cloud_mode
@@ -691,12 +692,6 @@ def _index_documents_inline(
                 _page_to_chapter_nr: dict[int, int] = (
                     build_page_to_chapter_map(_chapters) if _chapters else {}
                 )
-                _page_to_chapter_name: dict[int, str] = {}
-                for _ch in _chapters or []:
-                    if _ch.chapter_name:
-                        for _pg in range(_ch.start_page, _ch.end_page + 1):
-                            _page_to_chapter_name[_pg] = _ch.chapter_name
-
                 local_chunks: list[Chunk] = []
                 early_page_texts: list[str] = []
                 early_page_summaries: list[dict] = []
@@ -706,6 +701,8 @@ def _index_documents_inline(
                 def _on_page_ready(outcome) -> None:
                     nonlocal cloud_early_started
                     chapter_nr = _page_to_chapter_nr.get(outcome.page_nr)
+                    if sum(ch.start_page <= outcome.page_nr <= ch.end_page for ch in _chapters) > 1:
+                        chapter_nr = None
                     # Persist the page so we can regenerate the welcome and
                     # recover mid-indexing without re-OCR'ing on restart.
                     save_page(
@@ -724,14 +721,8 @@ def _index_documents_inline(
                     page_chunks = split_into_chunks(
                         p.name, outcome.text, page_num=outcome.page_nr
                     )
-                    # Enrich with chapter metadata so retrieval works the same
-                    # as in the non-streaming path.
-                    if chapter_nr is not None:
-                        ch_name = _page_to_chapter_name.get(outcome.page_nr)
-                        for _c in page_chunks:
-                            _c.metadata["chapter_number"] = chapter_nr
-                            if ch_name:
-                                _c.metadata["chapter_name"] = ch_name
+                    for _c in page_chunks:
+                        enrich_chunk_chapter(_c, _chapters)
                     if page_chunks:
                         try:
                             upsert_chunks(
@@ -941,7 +932,6 @@ def _index_documents_inline(
     # Detect chapters in PDFs and enrich chunk metadata with chapter_number + chapter_name
     all_chapters: dict[str, list[dict]] = {}  # file_name -> chapters (serializable)
     page_to_chapter_maps: dict[str, dict[int, int]] = {}  # file_name -> {page: chapter_nr}
-    page_to_chapter_name: dict[str, dict[int, str]] = {}  # file_name -> {page: chapter_name}
     for file_path in file_paths:
         p = Path(file_path)
         if p.suffix.lower() == ".pdf":
@@ -949,32 +939,17 @@ def _index_documents_inline(
             if chapters:
                 all_chapters[p.name] = chapters_to_serializable(chapters)
                 page_to_chapter_maps[p.name] = build_page_to_chapter_map(chapters)
-                # Build page -> chapter_name map
-                name_map: dict[int, str] = {}
-                for ch in chapters:
-                    if ch.chapter_name:
-                        for pg in range(ch.start_page, ch.end_page + 1):
-                            name_map[pg] = ch.chapter_name
-                page_to_chapter_name[p.name] = name_map
                 logger.info(
                     f"📖 {p.name}: {len(chapters)} chapters detected, "
                     f"pages mapped: {len(page_to_chapter_maps[p.name])}"
                 )
 
-    # Enrich chunks with chapter_number and chapter_name metadata
-    if page_to_chapter_maps:
-        enriched_count = 0
-        for chunk in all_chunks:
-            page_map = page_to_chapter_maps.get(chunk.file_name)
-            if page_map and chunk.page is not None:
-                chapter_nr = page_map.get(chunk.page)
-                if chapter_nr is not None:
-                    chunk.metadata["chapter_number"] = chapter_nr
-                    name = page_to_chapter_name.get(chunk.file_name, {}).get(chunk.page)
-                    if name:
-                        chunk.metadata["chapter_name"] = name
-                    enriched_count += 1
-        logger.info(f"📖 Enriched {enriched_count}/{len(all_chunks)} chunks with chapter metadata")
+    # Resolve each chunk by its text on shared boundary pages, not page alone.
+    from .chapters import chapters_from_serializable
+    chapter_objects = {name: chapters_from_serializable(items)
+                       for name, items in all_chapters.items()}
+    for chunk in all_chunks:
+        enrich_chunk_chapter(chunk, chapter_objects.get(chunk.file_name, []))
 
     describe_chapters = all_chapters.get(file_name_list[0]) if len(file_name_list) == 1 else None
 
