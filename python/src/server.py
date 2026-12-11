@@ -156,6 +156,7 @@ class AnswerRequest(BaseModel):
     chat_history: list[dict] | None = None
     welcome_messages: list[str] | None = None
     image_file_paths: list[str] | None = None
+    conversation_image_paths: list[str] | None = None
     file_metadata: dict[str, dict] | None = None
     storage_dir: str | None = None
     previous_suggested_questions: list[str] | None = None
@@ -457,6 +458,7 @@ async def answer(req: AnswerRequest):
             chat_history=req.chat_history,
             welcome_messages=req.welcome_messages,
             image_file_paths=req.image_file_paths,
+            conversation_image_paths=req.conversation_image_paths,
             file_metadata=req.file_metadata,
             storage_dir=req.storage_dir,
             previous_suggested_questions=req.previous_suggested_questions,

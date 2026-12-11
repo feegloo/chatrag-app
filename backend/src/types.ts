@@ -17,6 +17,7 @@ export type ConversationRecord = {
 }
 
 export type UploadedFileRecord = {
+  created_at?: string
   id: string
   conversation_id: string
   original_name: string

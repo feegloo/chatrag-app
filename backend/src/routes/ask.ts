@@ -20,6 +20,7 @@ import { buildUserWikiViaApi } from '../python/user-wiki.js'
 import { answerQuestion } from '../python/answering.js'
 import { generateImage } from '../python/image-gen.js'
 import { ensureCollectionIndexed } from '../python/reindex.js'
+import { pickConversationImages, resolveConversationImagePaths } from '../utils/conversation-images.js'
 import { buildChatHistory, getWelcomeMessages } from '../utils/chat-history.js'
 import { config } from '../config.js'
 import { getConversationToken } from '../utils/request.js'
@@ -37,7 +38,7 @@ import {
 } from '../utils/inspired-image.js'
 import { findReusableImage, registerReusableImage } from '../python/reusable-image.js'
 import { insertGeneratedImage } from '../repositories/generated-images.js'
-import { restoreIndexingArtifacts, uploadLocalFileToGcs } from '../storage/gcs-storage.js'
+import { restoreIndexingArtifacts, uploadLocalFileToGcs, downloadFromGcs } from '../storage/gcs-storage.js'
 import { getRequestId, startHeartbeat } from '../middleware/requestId.js'
 import { resolveConversationLanguage } from '../utils/conversation-language.js'
 
@@ -150,6 +151,14 @@ askRouter.post('/ask', async (ctx) => {
   // Internal "idea file" — generated once at indexing time. Threads inherit
   // their parent's wiki via storage_namespace fallback inside the repo helper.
   const wikiMessage = await getInternalWikiMessage(conversationId)
+  const conversationImagePaths = await resolveConversationImagePaths({
+    storageKeys: pickConversationImages({ conversationId, storageNamespace: data.conversation.storage_namespace, messages: data.messages, files: data.files }),
+    storageRoot: config.storageRoot,
+    storageNamespace: data.conversation.storage_namespace,
+    hydrateFromGcs: config.storageProvider === 'gcs' ? downloadFromGcs : undefined,
+    onError: (error) => logger.warn({ err: error, conversationId }, 'Could not restore a conversation image'),
+  })
+  logger.info({ conversationId, wikiPresent: Boolean(wikiMessage), conversationImages: conversationImagePaths.length }, 'answer context prepared')
 
   // Cross-conversation master wiki (Section 3b) — injected when the feature
   // flag is enabled and the user has an existing master wiki stored in DB.
@@ -218,6 +227,7 @@ askRouter.post('/ask', async (ctx) => {
           collectionName: data.conversation.vector_collection_name,
           question,
           chatHistory,
+          conversationImagePaths,
           welcomeMessages,
           imageFilePaths: imageFilePaths.length ? imageFilePaths : undefined,
           fileMetadata: Object.keys(fileMetadata).length ? fileMetadata : undefined,

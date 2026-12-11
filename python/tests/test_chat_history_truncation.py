@@ -1,6 +1,18 @@
 """Tests for token-aware chat history truncation in _format_chat_history."""
 
-from shared.rag import _MAX_CHAT_HISTORY_TOKENS, _count_tokens, _format_chat_history
+import pytest
+
+from shared.context_budget import LEGACY_LIMITS
+from shared.context_budget import count_tokens as _count_tokens
+from shared.context_budget import format_chat_history as _format_chat_history
+
+_MAX_CHAT_HISTORY_TOKENS = LEGACY_LIMITS.history_tokens
+
+
+@pytest.fixture(autouse=True)
+def legacy_profile(monkeypatch):
+    monkeypatch.setenv("OPENAI_CHAT_MODEL", "gpt-4.1")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
 
 
 def _make_msg(role: str, content: str, timestamp: str = "") -> dict:
@@ -73,10 +85,12 @@ class TestFormatChatHistoryTruncation:
         # Each exchange: ~200 tokens of content → 200 exchanges = ~40k tokens
         history = []
         for i in range(200):
-            history.extend([
-                _make_msg("user", f"Question number {i}: " + "elaborate context " * 30),
-                _make_msg("assistant", f"Answer number {i}: " + "detailed response " * 50),
-            ])
+            history.extend(
+                [
+                    _make_msg("user", f"Question number {i}: " + "elaborate context " * 30),
+                    _make_msg("assistant", f"Answer number {i}: " + "detailed response " * 50),
+                ]
+            )
 
         result = _format_chat_history(history)
         assert "omitted" in result
@@ -86,10 +100,12 @@ class TestFormatChatHistoryTruncation:
     def test_truncation_drops_oldest_keeps_newest(self):
         history = []
         for i in range(300):
-            history.extend([
-                _make_msg("user", f"Q{i}: " + "padding " * 40),
-                _make_msg("assistant", f"A{i}: " + "padding " * 40),
-            ])
+            history.extend(
+                [
+                    _make_msg("user", f"Q{i}: " + "padding " * 40),
+                    _make_msg("assistant", f"A{i}: " + "padding " * 40),
+                ]
+            )
 
         result = _format_chat_history(history)
         assert "omitted" in result
@@ -102,10 +118,12 @@ class TestFormatChatHistoryTruncation:
     def test_truncated_history_within_token_budget(self):
         history = []
         for i in range(300):
-            history.extend([
-                _make_msg("user", f"Q{i}: " + "word " * 50),
-                _make_msg("assistant", f"A{i}: " + "word " * 80),
-            ])
+            history.extend(
+                [
+                    _make_msg("user", f"Q{i}: " + "word " * 50),
+                    _make_msg("assistant", f"A{i}: " + "word " * 80),
+                ]
+            )
 
         result = _format_chat_history(history)
         result_tokens = _count_tokens(result)

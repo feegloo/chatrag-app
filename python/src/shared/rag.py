@@ -12,6 +12,14 @@ from langchain_openai import ChatOpenAI
 
 from .chapter_context import extract_chapter_context
 from .config import get_settings, uses_gpt_62
+from .context_budget import format_chat_history as _format_chat_history
+from .context_budget import get_context_limits
+from .context_budget import trim_prompt_to_budget as _trim_prompt_to_budget
+from .conversation_images import (
+    IMAGE_TOKEN_RESERVE,
+    prepare_conversation_images,
+    with_conversation_images,
+)
 from .lang_detect import detect_language as _detect_language
 from .languages import LANG_NAMES as _LANG_NAMES
 from .llm_instrument import traced_llm_call
@@ -25,14 +33,6 @@ from .prompts.voice_tone import VOICE_TONE_RULES
 from .vector_store import query_chunks
 
 logger = logging.getLogger(__name__)
-
-# Max chars of full matched pages to include in answer prompts.
-_MATCHED_PAGES_MAX_CHARS = 40_000
-
-# Hard cap on total prompt tokens sent to the LLM.
-# Stay below the 272K short-context pricing threshold and leave
-# a 17K buffer for safety and account for tokenization variations.
-_MAX_PROMPT_TOKENS = 255_000
 
 # Baseline sampling temperature for the answering LLM (OpenAI).
 # The system prompt instructs the model to self-regulate its effective
@@ -725,86 +725,6 @@ def _format_previous_suggested_questions(
     return "\n".join(parts) if parts else "(none - this is the first interaction)"
 
 
-# Token budget for chat history section — keeps room for system prompt, sources,
-# matched pages, chapter context, etc.  30k tokens ≈ ~120k chars, which leaves
-# plenty of headroom in both 200k (Claude Haiku) and 1M (GPT-4.1) context windows.
-_MAX_CHAT_HISTORY_TOKENS = 30_000
-
-# Separator used between formatted messages in chat history
-_HISTORY_SEP = "\n\n---\n\n"
-
-# Lazy-loaded tiktoken encoder (cl100k_base works well for OpenAI models)
-_tiktoken_enc = None
-
-
-def _count_tokens(text: str) -> int:
-    """Estimate token count using tiktoken cl100k_base encoding."""
-    global _tiktoken_enc
-    if _tiktoken_enc is None:
-        import tiktoken
-
-        _tiktoken_enc = tiktoken.get_encoding("cl100k_base")
-    return len(_tiktoken_enc.encode(text, disallowed_special=()))
-
-
-def _format_chat_history(chat_history: list[dict] | None) -> str:
-    """Format the full conversation history into a structured string for the prompt.
-
-    Each message is labeled with role (User Question / Assistant Answer) and
-    timestamp when available, so the model can clearly distinguish exchanges.
-
-    When total tokens exceed _MAX_CHAT_HISTORY_TOKENS, the oldest exchanges
-    are dropped (keeping the most recent ones) to stay within budget.
-    """
-    if not chat_history:
-        return "(no previous conversation)"
-    parts = []
-    exchange_num = 0
-    for msg in chat_history:
-        role = msg.get("role", "user")
-        content = msg.get("content", "")
-        timestamp = msg.get("timestamp", "")
-
-        if role == "user":
-            exchange_num += 1
-            label = f"[User Question #{exchange_num}]"
-        else:
-            label = f"[Assistant Answer #{exchange_num}]"
-
-        if timestamp:
-            label += f" ({timestamp})"
-
-        # Truncate very long assistant answers to keep total context reasonable
-        if role == "assistant" and len(content) > 3000:
-            content = content[:3000] + "\n... (truncated)"
-
-        parts.append(f"{label}\n{content}")
-
-    # Token-aware truncation: drop oldest exchanges when history exceeds budget.
-    # We work backwards (most recent first) and keep exchanges that fit.
-    total_tokens = _count_tokens(_HISTORY_SEP.join(parts))
-    if total_tokens > _MAX_CHAT_HISTORY_TOKENS:
-        kept: list[str] = []
-        running_tokens = 0
-        for part in reversed(parts):
-            part_tokens = _count_tokens(part) + _count_tokens(_HISTORY_SEP)
-            if running_tokens + part_tokens > _MAX_CHAT_HISTORY_TOKENS:
-                break
-            kept.append(part)
-            running_tokens += part_tokens
-        kept.reverse()
-        dropped = len(parts) - len(kept)
-        logger.warning(
-            f"✂️ Chat history truncated: dropped {dropped} oldest messages "
-            f"({total_tokens} tokens → ~{running_tokens} tokens, "
-            f"budget={_MAX_CHAT_HISTORY_TOKENS})"
-        )
-        prefix = f"[... {dropped} earlier messages omitted to fit context window ...]\n\n"
-        return prefix + _HISTORY_SEP.join(kept)
-
-    return _HISTORY_SEP.join(parts)
-
-
 def _load_raw_text_legacy(storage_dir: str | None) -> str:
     """Load raw PDF text from disk (used only for quiz prompt)."""
     if not storage_dir:
@@ -905,8 +825,9 @@ def _extract_matched_pages(storage_dir: str | None, rows: list[dict]) -> str:
             return "(could not extract full page text)"
 
         combined = "\n\n--\n\n".join(parts)
-        if len(combined) > _MATCHED_PAGES_MAX_CHARS:
-            combined = combined[:_MATCHED_PAGES_MAX_CHARS] + "\n\n[... truncated]"
+        page_budget = get_context_limits().matched_pages_chars
+        if len(combined) > page_budget:
+            combined = combined[:page_budget] + "\n\n[... truncated]"
         logger.info(f"📄 Extracted {len(parts)} matched pages: {len(combined)} chars")
         return combined
     except Exception as e:
@@ -914,85 +835,13 @@ def _extract_matched_pages(storage_dir: str | None, rows: list[dict]) -> str:
         return "(error extracting page text)"
 
 
-# Max chars of chapter context to include in answer prompts.
-_CHAPTER_CONTEXT_MAX_CHARS = 60_000
-
-
 def _extract_chapter_context(storage_dir: str | None, rows: list[dict]) -> str:
     try:
-        return extract_chapter_context(storage_dir, rows, _CHAPTER_CONTEXT_MAX_CHARS)
+        return extract_chapter_context(storage_dir, rows, get_context_limits().chapter_chars)
     except (OSError, ValueError, TypeError, KeyError) as error:
         logger.warning("Failed to extract chapter context: %s", error)
         return ""
 
-
-
-def _trim_prompt_to_budget(
-    prompt_vars: dict,
-    prompt: ChatPromptTemplate,
-    max_tokens: int = _MAX_PROMPT_TOKENS,
-) -> dict:
-    """Ensure the rendered prompt stays within the per-request token budget.
-
-    Sections are trimmed in order of decreasing size impact:
-      chapter_context → matched_pages → context (source chunks)
-    Each trimming pass cuts the offending section to 60 % of its current
-    length until the budget is met or nothing more can be cut.
-    """
-    _TRIM_SENTINELS = frozenset({
-        "(no chapter structure detected)",
-        "(no full page text available)",
-        "(no matching sources found)",
-        "(matched sources have no page numbers)",
-        "(could not extract full page text)",
-        "(error extracting page text)",
-    })
-
-    vars_copy = dict(prompt_vars)
-
-    for attempt in range(12):
-        rendered_messages = prompt.format_messages(**vars_copy)
-        full_text = "\n".join(m.content for m in rendered_messages)
-        total_tokens = _count_tokens(full_text)
-
-        if total_tokens <= max_tokens:
-            if attempt > 0:
-                logger.warning(
-                    f"✂️ Prompt trimmed after {attempt} reduction(s): "
-                    f"{total_tokens:,} tokens (budget={max_tokens:,})"
-                )
-            # Warn if approaching the limit (>85% of budget)
-            if total_tokens > max_tokens * 0.85:
-                logger.warning(
-                    f"⚠️ Prompt is large and approaching token budget: "
-                    f"{total_tokens:,} / {max_tokens:,} tokens ({total_tokens*100//max_tokens}%)"
-                )
-            return vars_copy
-
-        logger.warning(
-            f"⚠️ Prompt too large: {total_tokens:,} tokens "
-            f"(budget={max_tokens:,}), trimming (attempt {attempt + 1})"
-        )
-
-        trimmed = False
-        for key in ("chapter_context", "matched_pages", "context"):
-            val = vars_copy.get(key, "")
-            if not val or val in _TRIM_SENTINELS:
-                continue
-            new_len = max(500, int(len(val) * 0.6))
-            if new_len < len(val):
-                vars_copy[key] = val[:new_len] + "\n\n[... trimmed to fit token budget]"
-                trimmed = True
-                break
-
-        if not trimmed:
-            logger.error(
-                f"🚨 Cannot reduce prompt further — sending {total_tokens:,} tokens "
-                f"(over budget by {total_tokens - max_tokens:,})"
-            )
-            break
-
-    return vars_copy
 
 
 def _format_exif_for_prompt(file_metadata: dict[str, dict] | None) -> str:
@@ -1097,6 +946,7 @@ def answer_with_citations(
     chat_history: list[dict] | None = None,
     welcome_messages: list[str] | None = None,
     image_file_paths: list[str] | None = None,
+    conversation_image_paths: list[str] | None = None,
     file_metadata: dict[str, dict] | None = None,
     storage_dir: str | None = None,
     previous_suggested_questions: list[str] | None = None,
@@ -1208,7 +1058,6 @@ def answer_with_citations(
             prompt = PROFESSOR_PROMPT
         else:
             prompt = ANSWER_PROMPT
-        chain = prompt | llm
 
         # Build the template variables for this invocation
         # When the caller did not supply a language, detect it from the question text.
@@ -1282,10 +1131,16 @@ def answer_with_citations(
             }
 
         # Trim context sections if total prompt would exceed the per-request token limit
-        prompt_vars = _trim_prompt_to_budget(prompt_vars, prompt)
+        image_blocks = prepare_conversation_images(conversation_image_paths, storage_dir)
+        text_budget = get_context_limits().prompt_tokens - len(image_blocks) * IMAGE_TOKEN_RESERVE
+        prompt_vars = _trim_prompt_to_budget(prompt_vars, prompt, max_tokens=text_budget)
 
         # Render the full prompt string and log it for debugging
         rendered_messages = prompt.format_messages(**prompt_vars)
+        model_messages = with_conversation_images(rendered_messages, image_blocks)
+        chain = ChatPromptTemplate.from_messages(model_messages) | llm
+        logger.info("Answer context: wiki_present=%s, images=%s, text_budget=%s",
+                    bool(wiki_message), len(image_blocks), text_budget)
         rendered_prompt = "\n\n---MSG---\n\n".join(
             f"[{m.type}]\n{m.content}" for m in rendered_messages
         )

@@ -78,7 +78,7 @@ export async function getConversation(id: string, _role: ConversationRole = 'vie
   // Run independent queries in parallel
   const [filesResult, messagesResult, accessRequestsResult] = await Promise.all([
     query<UploadedFileRecord>(
-      `SELECT id, conversation_id, original_name, stored_name, mime_type, size_bytes, storage_key, metadata_json
+      `SELECT id, conversation_id, original_name, stored_name, mime_type, size_bytes, storage_key, metadata_json, created_at
        FROM uploaded_files
        WHERE conversation_id = $1
        ORDER BY created_at ASC`,
