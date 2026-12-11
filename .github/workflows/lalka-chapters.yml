@@ -1,0 +1,115 @@
+name: Detect Lalka chapters and repair existing metadata
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/lalka-chapters.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+jobs:
+  chapters:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+      REGION: europe-west1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test actual PDF, boundaries and chapter prompt context
+        run: |
+          pip install --quiet pytest pymupdf PyYAML ruff
+          python -m pytest python/tests/test_chapters.py python/tests/test_lalka_chapters.py python/tests/test_pdf_text.py -q
+          ruff check python/src/shared/chapters.py python/src/shared/chapter_context.py python/src/repair_lalka_chapters.py python/tests/test_lalka_chapters.py
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: docker/setup-buildx-action@v3
+      - name: Build minimal patches from the current runtime images
+        run: |
+          gcloud auth configure-docker gcr.io --quiet
+          gcloud run services describe chatrag --project="$PROJECT_ID" --region="$REGION" --format=export > "$RUNNER_TEMP/service.yaml"
+          gcloud run jobs describe chatrag-index-on-demand --project="$PROJECT_ID" --region="$REGION" --format=export > "$RUNNER_TEMP/index.yaml"
+          python3 - <<'PY'
+          import os, pathlib, yaml
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          for kind in ('service', 'index'):
+              doc = yaml.safe_load((root / (kind + '.yaml')).read_text())
+              task = doc['spec']['template']['spec']
+              if kind == 'index':
+                  task = task['template']['spec']
+              image = task['containers'][0]['image']
+              (root / (kind + '-base.txt')).write_text(image)
+          PY
+          cat > "$RUNNER_TEMP/Dockerfile.chapters" <<'DOCKER'
+          ARG BASE_IMAGE
+          FROM ${BASE_IMAGE}
+          COPY python/src/shared/chapters.py python/src/shared/chapter_context.py python/src/shared/indexing.py python/src/shared/rag.py python/src/shared/vector_store.py /app/python/src/shared/
+          COPY python/src/repair_lalka_chapters.py /app/python/src/repair_lalka_chapters.py
+          DOCKER
+          for kind in service index; do
+            base=$(cat "$RUNNER_TEMP/$kind-base.txt")
+            digest=$(gcloud container images describe "$base" --project="$PROJECT_ID" --format='value(image_summary.digest)')
+            base="${base%@*}"
+            base="${base%:*}@$digest"
+            image="gcr.io/$PROJECT_ID/chatrag-chapters-$kind:$GITHUB_SHA"
+            docker buildx build --platform linux/amd64 --file "$RUNNER_TEMP/Dockerfile.chapters" --build-arg "BASE_IMAGE=$base" --tag "$image" --push .
+          done
+      - name: Wake once and wait for the existing database
+        run: |
+          curl --fail --silent --show-error -X POST https://chatrag.app/api/wake -H 'Content-Type: application/json' -d '{}' >/dev/null
+          python3 - <<'PY'
+          import time, urllib.request
+          for _ in range(90):
+              try:
+                  with urllib.request.urlopen('https://chatrag.app/api/lifecycle/ready', timeout=20) as response:
+                      if response.status == 200:
+                          break
+              except Exception:
+                  pass
+              time.sleep(10)
+          else:
+              raise SystemExit('Backend not ready; no chapter metadata changed')
+          PY
+      - name: Prepare isolated metadata repair using current job credentials and network
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, yaml
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          job = yaml.safe_load((root / 'index.yaml').read_text())
+          job['metadata']['name'] = 'chatrag-lalka-chapters'
+          job['metadata'].pop('annotations', None)
+          task = job['spec']['template']['spec']['template']['spec']
+          task['maxRetries'] = 0
+          task['timeoutSeconds'] = '900'
+          container = task['containers'][0]
+          container['image'] = f"gcr.io/{os.environ['PROJECT_ID']}/chatrag-chapters-index:{os.environ['GITHUB_SHA']}"
+          container['command'] = ['/app/python/.venv/bin/python']
+          container['args'] = ['/app/python/src/repair_lalka_chapters.py']
+          (root / 'repair.yaml').write_text(yaml.safe_dump(job))
+          PY
+          gcloud run jobs replace "$RUNNER_TEMP/repair.yaml" --project="$PROJECT_ID" --region="$REGION" --quiet
+          gcloud run jobs execute chatrag-lalka-chapters --project="$PROJECT_ID" --region="$REGION" --wait
+      - name: Read verified SQL and chapter context report
+        run: gcloud storage cat "gs://$GCS_BUCKET/indexing-artifacts/7oGhclnz27qE0gwf/chapter-repair-v1.json"
+      - name: Deploy Python changes only, preserving current runtime configuration
+        run: |
+          gcloud run jobs update chatrag-index-on-demand --project="$PROJECT_ID" --region="$REGION" --image="gcr.io/$PROJECT_ID/chatrag-chapters-index:$GITHUB_SHA" --quiet
+          revision=$(gcloud run services update chatrag --project="$PROJECT_ID" --region="$REGION" --image="gcr.io/$PROJECT_ID/chatrag-chapters-service:$GITHUB_SHA" --quiet --format='value(status.latestReadyRevisionName)')
+          test -n "$revision"
+          gcloud run services update-traffic chatrag --project="$PROJECT_ID" --region="$REGION" --to-revisions="$revision=100" --quiet
+          curl --fail --silent --show-error --retry 5 --retry-delay 5 --max-time 30 https://chatrag-533524623308.europe-west1.run.app/health
+      - name: Remove isolated task and transient configuration
+        if: always()
+        run: |
+          gcloud run jobs delete chatrag-lalka-chapters --project="$PROJECT_ID" --region="$REGION" --quiet || true
+          rm -f "$RUNNER_TEMP/service.yaml" "$RUNNER_TEMP/index.yaml" "$RUNNER_TEMP/repair.yaml"
