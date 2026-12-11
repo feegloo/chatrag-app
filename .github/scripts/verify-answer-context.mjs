@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { getConversation, getInternalWikiMessage } from '/app/backend/dist/repositories/conversations.js'
+import { getGeneratedImageById } from '/app/backend/dist/repositories/generated-images.js'
 import { config } from '/app/backend/dist/config.js'
 import { buildChatHistory } from '/app/backend/dist/utils/chat-history.js'
 import { pickConversationImages, resolveConversationImagePaths } from '/app/backend/dist/utils/conversation-images.js'
@@ -13,7 +14,7 @@ const wiki = await getInternalWikiMessage(conversationId)
 if (!wiki?.trim()) throw Error('Lalka has no internal wiki; verification failed')
 const namespace = data.conversation.storage_namespace
 const imageKeys = pickConversationImages({ conversationId, storageNamespace: namespace, messages: data.messages, files: data.files })
-const paths = await resolveConversationImagePaths({ storageKeys: imageKeys, storageRoot: config.storageRoot, storageNamespace: namespace, hydrateFromGcs: downloadFromGcs })
+const paths = await resolveConversationImagePaths({ storageKeys: imageKeys, storageRoot: config.storageRoot, storageNamespace: namespace, hydrateFromGcs: downloadFromGcs, resolveReusedImage: getGeneratedImageById })
 if (paths.length !== 3) throw Error(`Expected three recent Lalka images, got ${paths.length}`)
 const payload = '/tmp/chatrag-context-input.json'
 await fs.writeFile(payload, JSON.stringify({ wiki, paths, storage_dir: `${config.storageRoot}/${namespace}`, history: buildChatHistory(data.messages) }), { mode: 0o600 })

@@ -37,7 +37,7 @@ import {
   mergeCitationsWithReusedImage,
 } from '../utils/inspired-image.js'
 import { findReusableImage, registerReusableImage } from '../python/reusable-image.js'
-import { insertGeneratedImage } from '../repositories/generated-images.js'
+import { insertGeneratedImage, getGeneratedImageById } from '../repositories/generated-images.js'
 import { restoreIndexingArtifacts, uploadLocalFileToGcs, downloadFromGcs } from '../storage/gcs-storage.js'
 import { getRequestId, startHeartbeat } from '../middleware/requestId.js'
 import { resolveConversationLanguage } from '../utils/conversation-language.js'
@@ -156,6 +156,7 @@ askRouter.post('/ask', async (ctx) => {
     storageRoot: config.storageRoot,
     storageNamespace: data.conversation.storage_namespace,
     hydrateFromGcs: config.storageProvider === 'gcs' ? downloadFromGcs : undefined,
+    resolveReusedImage: getGeneratedImageById,
     onError: (error) => logger.warn({ err: error, conversationId }, 'Could not restore a conversation image'),
   })
   logger.info({ conversationId, wikiPresent: Boolean(wikiMessage), conversationImages: conversationImagePaths.length }, 'answer context prepared')

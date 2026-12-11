@@ -39,7 +39,6 @@ export function pickConversationImages(options: {
         if (!['chatrag.app', 'www.chatrag.app'].includes(url.hostname)) continue
         const parts = url.pathname.split('/')
         if (parts.length !== 5 || parts[1] !== 'api' || parts[2] !== 'storage') continue
-        if (parts[3] !== conversationId && parts[3] !== storageNamespace) continue
         const fileName = decodeURIComponent(parts[4])
         if (
           fileName !== path.basename(fileName) ||
@@ -48,8 +47,18 @@ export function pickConversationImages(options: {
         )
           continue
         if (!IMAGE_EXTENSIONS.has(path.extname(fileName).toLowerCase())) continue
+        let storageKey = `${storageNamespace}/${fileName}`
+        if (parts[3] !== conversationId && parts[3] !== storageNamespace) {
+          const reused = message.citations_json?._reusedImage
+          if (
+            reused?.sourceConversationId !== parts[3] ||
+            !/^[a-f0-9-]{36}$/i.test(reused?.sourceImageId || '')
+          )
+            continue
+          storageKey = `reused:${reused.sourceImageId}:${parts[3]}/${fileName}`
+        }
         candidates.push({
-          storageKey: `${storageNamespace}/${fileName}`,
+          storageKey,
           createdAt: timestamp(message.created_at),
           order: candidates.length,
         })
@@ -72,21 +81,39 @@ export async function resolveConversationImagePaths(options: {
   storageRoot: string
   storageNamespace: string
   hydrateFromGcs?: (key: string, localPath: string) => Promise<unknown>
+  resolveReusedImage?: (
+    id: string,
+  ) => Promise<{ conversation_id: string; storage_namespace: string; file_name: string } | null>
   onError?: (error: unknown) => void
 }): Promise<string[]> {
   const directory = path.resolve(options.storageRoot, options.storageNamespace)
   const paths = await Promise.all(
     options.storageKeys.slice(-MAX_CONVERSATION_IMAGES).map(async (key) => {
-      const localPath = path.resolve(options.storageRoot, key)
+      const reused = /^reused:([a-f0-9-]{36}):([A-Za-z0-9_-]+)\/([^/]+)$/i.exec(key)
+      const localPath = reused
+        ? path.join(directory, `context-ref-${reused[1]}-${reused[3]}`)
+        : path.resolve(options.storageRoot, key)
       if (path.dirname(localPath) !== directory) return null
       try {
         try {
           await fs.access(localPath)
         } catch {
           if (!options.hydrateFromGcs) return null
+          let sourceKey = key
+          if (reused) {
+            const record = await options.resolveReusedImage?.(reused[1])
+            if (
+              !record ||
+              record.conversation_id !== reused[2] ||
+              record.file_name !== reused[3] ||
+              !/^[A-Za-z0-9_-]+$/.test(record.storage_namespace)
+            )
+              return null
+            sourceKey = `${record.storage_namespace}/${record.file_name}`
+          }
           const temporary = `${localPath}.${randomUUID()}.tmp`
           try {
-            await options.hydrateFromGcs(key, temporary)
+            await options.hydrateFromGcs(sourceKey, temporary)
             await fs.rename(temporary, localPath)
           } finally {
             await fs.rm(temporary, { force: true })

@@ -40,9 +40,15 @@ describe('conversation image selection', () => {
     ])
   })
   it('accepts PostgreSQL Date timestamps as well as serialized strings', () => {
-    const messages = [message('/api/storage/conv/older.png', 1), message('/api/storage/conv/newer.png', 2)]
+    const messages = [
+      message('/api/storage/conv/older.png', 1),
+      message('/api/storage/conv/newer.png', 2),
+    ]
     messages[1].created_at = new Date('2026-12-02T00:00:00Z') as unknown as string
-    expect(pickConversationImages({ ...options, messages })).toEqual(['conv/older.png', 'conv/newer.png'])
+    expect(pickConversationImages({ ...options, messages })).toEqual([
+      'conv/older.png',
+      'conv/newer.png',
+    ])
   })
   it('rejects foreign conversations, remote hosts, traversal and user-supplied links', () => {
     const messages = [
@@ -70,6 +76,44 @@ describe('conversation image selection', () => {
         ],
       }),
     ).toEqual(['conv/old.png', 'conv/upload.jpg', 'conv/new.png'])
+  })
+  it('uses persisted reuse provenance and checks the exact registered image before copying it', async () => {
+    const id = '00000000-0000-4000-8000-000000000001'
+    const msg = message('/api/storage/source/shared.png', 5)
+    msg.citations_json = { _reusedImage: { sourceConversationId: 'source', sourceImageId: id } }
+    const keys = pickConversationImages({ ...options, messages: [msg] })
+    expect(keys).toEqual([`reused:${id}:source/shared.png`])
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'chatrag-reuse-'))
+    await fs.mkdir(path.join(root, 'conv'))
+    try {
+      const hydrate = vi.fn(async (_key: string, target: string) => {
+        await fs.writeFile(target, 'fixture')
+      })
+      const lookup = vi.fn(async () => ({
+        conversation_id: 'source',
+        storage_namespace: 'source-storage',
+        file_name: 'shared.png',
+      }))
+      const resolved = await resolveConversationImagePaths({
+        storageKeys: keys,
+        storageRoot: root,
+        storageNamespace: 'conv',
+        hydrateFromGcs: hydrate,
+        resolveReusedImage: lookup,
+      })
+      expect(resolved).toEqual([path.join(root, `conv/context-ref-${id}-shared.png`)])
+      expect(hydrate.mock.calls[0][0]).toBe('source-storage/shared.png')
+      const denied = await resolveConversationImagePaths({
+        storageKeys: [`reused:${id}:source/secret.png`],
+        storageRoot: root,
+        storageNamespace: 'conv',
+        hydrateFromGcs: hydrate,
+        resolveReusedImage: lookup,
+      })
+      expect(denied).toEqual([])
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
   })
   it('hydrates private storage files atomically and skips failures and escaping paths', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'chatrag-images-'))
