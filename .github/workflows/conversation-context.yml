@@ -66,13 +66,19 @@ jobs:
           COPY .github/scripts/verify-answer-context.mjs /app/verify-answer-context.mjs
           COPY .github/scripts/verify-answer-context.py /app/verify-answer-context.py
           DOCKER
+          patch="$RUNNER_TEMP/context-patch"
+          mkdir -p "$patch/python/src/shared" "$patch/backend" "$patch/.github/scripts"
+          cp python/src/shared/rag.py python/src/shared/context_budget.py python/src/shared/conversation_images.py "$patch/python/src/shared/"
+          cp python/src/server.py "$patch/python/src/"
+          cp -R backend/dist "$patch/backend/"
+          cp .github/scripts/verify-answer-context.mjs .github/scripts/verify-answer-context.py "$patch/.github/scripts/"
           for kind in service index; do
             base=$(cat "$RUNNER_TEMP/$kind-base.txt")
             digest=$(gcloud container images describe "$base" --project="$PROJECT_ID" --format='value(image_summary.digest)')
             base="${base%@*}"
             base="${base%:*}@$digest"
             image="gcr.io/$PROJECT_ID/chatrag-context-$kind:$GITHUB_SHA"
-            docker buildx build --platform linux/amd64 --file "$RUNNER_TEMP/Dockerfile.context" --build-arg "BASE_IMAGE=$base" --tag "$image" --push .
+            docker buildx build --platform linux/amd64 --file "$RUNNER_TEMP/Dockerfile.context" --build-arg "BASE_IMAGE=$base" --tag "$image" --push "$patch"
           done
       - name: Wake once and wait for the existing database
         run: |
