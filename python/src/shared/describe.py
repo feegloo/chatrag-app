@@ -1555,7 +1555,7 @@ def describe_documents(
     # into N parts, generate a detailed condensed summary for each (sequentially
     # to respect TPM limits), then synthesize all summaries + raw beginning
     # into one final welcome message.
-    if total_chars > _SPLIT_THRESHOLD:
+    if total_chars > _SPLIT_THRESHOLD and estimated_tokens > _WHOLE_BOOK_MAX_ESTIMATED_TOKENS:
         logger.info(
             f"📝 Very large document ({total_chars} chars) → using split+synthesize strategy"
         )
@@ -1762,7 +1762,7 @@ def describe_documents(
     # Prefer the user's home-page language; fall back to the detected document language.
     # Note: when user_language is provided, the addendum below will override the
     # LLM's output language regardless of the template selected here.
-    template_language = user_language or language
+    template_language = (user_language or language or "en").lower().replace("_", "-").split("-")[0]
     if num_unique_files > 1:
         if template_language == "pl":
             preamble = WELCOME_MULTI_FILE_PREAMBLE_PL.format(

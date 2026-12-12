@@ -23,13 +23,11 @@ from .conversation_images import (
 from .lang_detect import detect_language as _detect_language
 from .languages import LANG_NAMES as _LANG_NAMES
 from .llm_instrument import traced_llm_call
-from .prompts.emoji_and_dash import EMOJI_AND_DASH_RULES
+from .prompts.assistant import ANSWER_PROMPT_EN as ANSWER_PROMPT
+from .prompts.assistant import get_answer_prompt
 from .prompts.key_facts import KEY_FACTS_PROMPT
-from .prompts.labels_actions import LABELS_ACTIONS_RULES
 from .prompts.professor import PROFESSOR_PROMPT
 from .prompts.quiz import QUIZ_PROMPT
-from .prompts.response_formats import RESPONSE_FORMATS_RULES
-from .prompts.voice_tone import VOICE_TONE_RULES
 from .vector_store import query_chunks
 
 logger = logging.getLogger(__name__)
@@ -61,146 +59,7 @@ _KEY_FACTS_PATTERNS = re.compile(r"☝️")
 # Pattern that triggers professor mode — the 🤓 emoji is the reserved trigger.
 _PROFESSOR_PATTERNS = re.compile(r"🤓")
 
-_ANSWER_SYSTEM_TEMPLATE = """You answer questions about the user's uploaded files (books in PDF, images, text, etc.). The context sections below are your PRIMARY source of truth.  You can "fill the information holes" with "common knownledge" and admit it, but don't hallucinate, keep close to source material
-
-CONVERSATION LANGUAGE (HIGHEST PRIORITY): {conversation_language_name}
-Conversation language code: {conversation_language_code}
-Always write the answer and all [action:...] labels in this conversation language.
-
-SOURCE DOCUMENT LANGUAGE (helper info only): {source_document_language}
-This is the language the source material is written in. Use it ONLY as supplementary context —
-for example, when quoting the original text verbatim, or when the user explicitly asks about
-the original language. The user language above has absolute priority over source language for
-generating your answer.
-
-== QUESTION ==
-"{question}"
-
-Read all context sections carefully before answering.
-
-Context sections provided (in the human message):
-1. Matching Sources — top embedding matches with two similarity scores per source:
-   - HNSW score (Hierarchical Navigable Small World Graph): the L2-based approximate nearest-neighbour score (1 = identical vectors, 0 = maximally distant). ChromaDB uses an HNSW graph index to navigate a multi-layered graph structure and efficiently find the closest vectors without comparing against every stored chunk.
-   - Cosine Similarity: the angle between the query and document embedding vectors (1 = vectors point in same direction / meaning matches, -1 = vectors point in opposite directions / opposite meaning, 0 = orthogonal / unrelated). Higher cosine values indicate stronger semantic alignment with the query regardless of vector magnitude.
-   Use both values together: HNSW selects candidates efficiently, Cosine confirms semantic match quality.
-2. Welcome Page Description — short summary of each uploaded file
-3. Full Pages of Matched Sources — complete page text where matches were found
-4. Chapter Context — full text of the most relevant chapter (if available)
-5. EXIF Metadata — image file metadata (if available)
-6. Conversation Context — conversation name and ID
-7. Chat History — all previous exchanges with timestamps
-8. Previously Suggested Questions — all action buttons already shown
-9. Start Answering
-
---
-
-<<VOICE_TONE>>
-<<RESPONSE_FORMATS>>
-<<ACTIONS_RULES>>
-<<EMOJI_AND_DASH>>
-"""
-
-_ANSWER_SYSTEM = (
-    _ANSWER_SYSTEM_TEMPLATE
-    .replace("<<VOICE_TONE>>", VOICE_TONE_RULES)
-    .replace("<<RESPONSE_FORMATS>>", RESPONSE_FORMATS_RULES)
-    .replace("<<ACTIONS_RULES>>", LABELS_ACTIONS_RULES)
-    .replace("<<EMOJI_AND_DASH>>", EMOJI_AND_DASH_RULES)
-)
-
-ANSWER_PROMPT = ChatPromptTemplate.from_messages(
-    [
-        (
-            "system",
-            _ANSWER_SYSTEM,
-        ),
-        (
-            "human",
-            """== SECTION 1: Matching Sources ==
-{context}
-
---
-
-== SECTION 3: Welcome Page Description ==
-Below is a short summary generated during file upload/indexing for each source file:
-{welcome_messages}
-
---
-
-== SECTION 3a: Internal Knowledge Wiki ==
-A structured "idea file" (Karpathy-style) built once at indexing time from the
-welcome message + top embedding matches against the uploaded sources. Encodes
-entities, dependency arrows (--->, <---, <--->, ===>, -.->), hierarchy, and
-expert insights that would be hard to recover from chunks alone. Treat it as a
-high-trust map of the document's structure; defer to Sections 1/4/4a when raw
-text disagrees. If empty, no wiki was generated for this conversation.
-CRITICAL: Use the wiki silently. NEVER say "as the wiki says", "according to
-the wiki", "the wiki notes", "the wiki shows", or any similar attribution.
-Present all wiki-derived insights as your own expert reading of the source
-material. The user must never know this internal artifact exists.
-{wiki_message}
-
---
-
-== SECTION 3b: Cross-Conversation User Knowledge Map ==
-A master wiki synthesised from the user's OTHER conversations. Use it for
-cross-topic context about this user's interests, expertise, and knowledge base.
-Defer to Sections 1 / 3a / 4 for content specific to THIS conversation.
-If empty, this is the user's first conversation or the feature is disabled.
-{user_wiki_message}
-
---
-
-== SECTION 4: Full Pages of Matched Sources ==
-Below is the full text of pages where matching sources were found. Each block is labeled [Full Page N of filename] so you know which uploaded file the page belongs to. Use this for additional detail beyond the matching chunks.
-{matched_pages}
-
---
-
-== SECTION 4a: Chapter Context (if available) ==
-Below is the full text of the chapter that the most relevant matching sources belong to. This provides broader narrative and structural context beyond individual pages. If this section is empty, the document has no detectable chapter structure.
-{chapter_context}
-
---
-
-== SECTION 5: EXIF Metadata ==
-{exif_metadata}
-
---
-
-== SECTION 5a: Conversation Context ==
-Conversation name: {conversation_name}
-Conversation ID: {conversation_id}
-This is a unique conversation where the user uploaded files and is asking questions about them. Use the conversation name (if set) to understand the broader topic or purpose of this session.
-
---
-
-== SECTION 5b: Full Chat History (All Previous Messages) ==
-Below is the COMPLETE conversation history between the user and you (the assistant) in this session, in chronological order. Each message is labeled with its role (User Question / Assistant Answer) and numbered sequentially. Timestamps are included when available.
-
-Use this full history to:
-- Understand the full arc of the conversation and what topics have been covered
-- Resolve follow-up references ("it", "that", "the previous one", "more details")
-- Avoid repeating information already given in earlier answers
-- Build on insights and analysis from previous exchanges
-- Maintain consistent terminology and style throughout the conversation
-
-Rules for suggested prompts:
-- NEVER repeat or closely rephrase ANY [action:] prompt already shown in the chat history below.
-- Study which angles were already explored and generate FRESH directions that go deeper.
-- Each new [action:] must open a genuinely unexplored angle — not a synonym or restatement.
-
-{chat_history}
-
---
-
-{no_file_context_instruction}== SECTION 6: Start Answering ==
-You have all the context above. Now answer the following question thoroughly with inline [source:N] citations:
-"{question}"
-""",
-        ),
-    ]
-)
+# Public aliases retained for existing consumers; ordinary answers select the language below.
 
 
 def build_context(rows: list[dict]) -> str:
@@ -675,54 +534,14 @@ def _format_previous_suggested_questions(
     questions: list[str] | None,
     chat_history: list[dict] | None = None,
 ) -> str:
-    """Format previously shown suggested questions grouped with the Q&A exchanges they followed.
-
-    Output shows the conversation flow so the model sees which prompts appeared
-    after each exchange and can avoid repeating them.
-    """
+    """Carry only supplemental ideas absent from history, without duplicating whole exchanges."""
     if not questions:
-        return "(none - this is the first interaction)"
-
-    if not chat_history:
-        return "\n".join(f"- {q}" for q in questions)
-
-    import re
-
-    action_re = re.compile(r"\[(?:action|akcja):\s*([^\]]+)\]", re.IGNORECASE)
-
-    # Extract [action:] labels per assistant message, paired with the preceding user question
-    exchanges: list[dict] = []
-    current_user_q: str | None = None
-    for msg in chat_history:
-        if msg.get("role") == "user":
-            current_user_q = msg.get("content", "")
-        elif msg.get("role") == "assistant" and current_user_q is not None:
-            actions = [m.group(1).strip() for m in action_re.finditer(msg.get("content", ""))]
-            if actions:
-                exchanges.append({"question": current_user_q, "actions": actions})
-            current_user_q = None
-
-    all_exchange_actions: set[str] = set()
-    for ex in exchanges:
-        all_exchange_actions.update(ex["actions"])
-
-    # Prompts not found as [action:] in any assistant message = initial upload prompts
-    initial_prompts = [q for q in questions if q not in all_exchange_actions]
-
-    parts: list[str] = []
-    if initial_prompts:
-        parts.append("After file upload (initial suggested prompts):")
-        for q in initial_prompts:
-            parts.append(f"  - {q}")
-
-    for ex in exchanges:
-        q_preview = ex["question"][:120]
-        parts.append(f'\nAfter user asked: "{q_preview}"')
-        parts.append("Suggested prompts shown (using [action:] syntax):")
-        for a in ex["actions"]:
-            parts.append(f"  - [action:{a}]")
-
-    return "\n".join(parts) if parts else "(none - this is the first interaction)"
+        return "(no additional action proposals)"
+    embedded = set()
+    for message in chat_history or []:
+        embedded.update(re.findall(r"\[action:([^\]]+)\]", message.get("content", "")))
+    unique = list(dict.fromkeys(q for q in questions if q not in embedded))
+    return "\n".join(f"- [action:{q}]" for q in unique[-100:]) or "(see action proposals in history)"
 
 
 def _load_raw_text_legacy(storage_dir: str | None) -> str:
@@ -1069,6 +888,9 @@ def answer_with_citations(
                 conversation_language_code = detected_lang
                 conversation_language_name = _LANG_NAMES.get(detected_lang, detected_lang.upper())
 
+        if not (is_quiz or is_key_facts or is_professor):
+            prompt = get_answer_prompt(conversation_language_code)
+
         if is_quiz:
             prompt_vars = {
                 "question": question,
@@ -1124,6 +946,9 @@ def answer_with_citations(
                 "conversation_name": conv_name,
                 "conversation_id": conversation_id,
                 "no_file_context_instruction": no_file_context_instruction,
+                "previous_suggested_questions": _format_previous_suggested_questions(
+                    previous_suggested_questions, chat_history
+                ),
                 "wiki_message": (wiki_message or "").strip()
                 or "(no internal wiki generated for this conversation)",
                 "user_wiki_message": (user_wiki_message or "").strip()

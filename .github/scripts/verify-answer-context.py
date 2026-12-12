@@ -37,10 +37,11 @@ text = '\n'.join(m.content for m in messages if isinstance(m.content, str))
 images = sum(sum(b.get('type') == 'image_url' for b in m.content)
              for m in messages if isinstance(m.content, list))
 assert data['wiki'] in text, 'Wiki did not reach the model'
+assert messages[0].content.startswith('Odpowiadasz'), 'Polish system prompt not selected'
 assert images == 3, 'Three actual image inputs did not reach the model'
 limits = get_context_limits()
 assert limits.prompt_tokens == 850_000 and limits.history_tokens == 650_000
 print(json.dumps({'model': get_settings().openai_chat_model, 'wiki_in_model_input': True, 'wiki_characters': len(data['wiki']),
                   'actual_images_in_model_input': images, 'history_messages': len(data['history']),
                   'input_text_tokens': count_tokens(text), 'prompt_budget': limits.prompt_tokens,
-                  'history_budget': limits.history_tokens, 'paid_model_requests': 0}))
+                  'history_budget': limits.history_tokens, 'system_prompt_language': 'pl', 'system_prompt_tokens': count_tokens(messages[0].content), 'paid_model_requests': 0}))

@@ -575,6 +575,8 @@ class TestSynthesizeWelcomeMultiFile:
 # ---------------------------------------------------------------------------
 
 
+@patch("shared.describe._WHOLE_BOOK_MAX_ESTIMATED_TOKENS", 0)
+@patch("shared.describe._resolve_page_count", lambda *a, **k: 0)
 class TestSplitSynthesizeStrategy:
     """Tests for the split+synthesize path (very large documents)."""
 
@@ -667,7 +669,7 @@ class TestWholeBookStrategy:
         from shared.describe import _DESCRIBE_MAX_CONTENT_CHARS
 
         marker = "WHOLE_BOOK_TAIL_MARKER_98765"
-        text = ("intro " * 25000) + marker
+        text = ("intro " * (_DESCRIBE_MAX_CONTENT_CHARS // 6 + 1)) + marker
         assert len(text) > _DESCRIBE_MAX_CONTENT_CHARS
 
         mock_llm = _make_mock_llm("## Whole Book\nSummary.")
@@ -695,7 +697,7 @@ class TestWholeBookStrategy:
 
         pages = []
         for page in range(1, 301):
-            pages.append(f"# Page {page}\n\n" + (f"page {page} text " * 250))
+            pages.append(f"# Page {page}\n\n" + (f"page {page} text " * 400))
         text = "\n\n".join(pages)
         assert len(text) // 4 > _WHOLE_BOOK_MAX_ESTIMATED_TOKENS
 

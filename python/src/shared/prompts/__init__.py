@@ -25,6 +25,7 @@ As each module below is populated, it is re-exported here so callers can
 from __future__ import annotations
 
 from .action_content_types import ACTION_CONTENT_TYPES_EN, ACTION_CONTENT_TYPES_PL
+from .assistant import ANSWER_PROMPT_EN, ANSWER_PROMPT_PL, get_answer_prompt
 from .emoji_and_dash import EMOJI_AND_DASH_RULES
 from .labels_actions import LABELS_ACTIONS_RULES, QUIZ_ACTIONS_RULES
 from .professor import PROFESSOR_PROMPT
@@ -39,6 +40,7 @@ from .welcome import (
 )
 
 __all__ = [
+    "ANSWER_PROMPT_EN", "ANSWER_PROMPT_PL", "get_answer_prompt",
     "ACTION_CONTENT_TYPES_EN",
     "ACTION_CONTENT_TYPES_PL",
     "EMOJI_AND_DASH_RULES",
