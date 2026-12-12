@@ -144,3 +144,17 @@ def test_language_detected_before_ordinary_prompt_selection(monkeypatch):
         collection_name="local", conversation_id="local", question="Kontynuuj opowieść"
     )
     assert captured[0][0].content.startswith("Odpowiadasz")
+
+
+def test_creative_style_priority_reaches_both_language_system_prompts():
+    # Guard the actual compiled prompt, not only an unused rule constant.
+    for system, heading in [(ANSWER_SYSTEM_PL, "STYL AUTORA"),
+                            (ANSWER_SYSTEM_EN, "AUTHORIAL STYLE")]:
+        assert heading in system
+        assert "Prus" in system
+        assert "Stephen King" in system
+    assert "w całej scenie" in ANSWER_SYSTEM_PL
+    assert "throughout the scene" in ANSWER_SYSTEM_EN
+    assert "autorów żyjących" in ANSWER_SYSTEM_PL
+    assert "living authors" in ANSWER_SYSTEM_EN
+    assert "open branches" in ANSWER_SYSTEM_EN
