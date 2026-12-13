@@ -211,7 +211,7 @@ def _extract_pdf_hyperlinks(file_path: str) -> dict[str, str]:
     When the link rectangle contains no extractable text, the URL itself is used
     as the key so the LLM still sees the URL.
     """
-    import fitz  # pymupdf
+    import pymupdf as fitz  # pymupdf
 
     links: dict[str, str] = {}
     try:

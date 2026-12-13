@@ -120,7 +120,7 @@ class TestOcrPdfPage:
     def test_ocr_uses_local_pdf_ocr_when_available(
         self, mock_openai_cls, _mock_local_pages, tmp_path
     ):
-        import fitz
+        import pymupdf as fitz
 
         doc = fitz.open()
         doc.new_page(width=200, height=200)
@@ -139,7 +139,7 @@ class TestOcrPdfPage:
     def test_ocr_falls_back_to_openai_when_local_page_empty(
         self, mock_openai_cls, _mock_local_pages, tmp_path
     ):
-        import fitz
+        import pymupdf as fitz
 
         doc = fitz.open()
         doc.new_page(width=200, height=200)
@@ -165,7 +165,7 @@ class TestOcrPdfPage:
 
     @patch("shared.extractors.OpenAI")
     def test_ocr_returns_extracted_text(self, mock_openai_cls, tmp_path):
-        import fitz
+        import pymupdf as fitz
 
         # Create a minimal 1-page PDF
         doc = fitz.open()

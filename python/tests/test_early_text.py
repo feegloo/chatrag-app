@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-import fitz
+import pymupdf as fitz
 
 from shared.page_worker import FileProcessingResult, process_pdf_parallel
 

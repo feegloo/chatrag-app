@@ -74,7 +74,7 @@ def _pdf_page_count(file_path: str) -> int | None:
     callers fall back to file-size-only heuristic.
     """
     try:
-        import fitz  # PyMuPDF
+        import pymupdf as fitz  # PyMuPDF
 
         with fitz.open(file_path) as doc:
             return doc.page_count

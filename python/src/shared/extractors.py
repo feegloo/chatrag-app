@@ -16,8 +16,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import docx2txt
-import fitz  # pymupdf – C wrapper around MuPDF, already the fastest option
 import pandas as pd
+import pymupdf as fitz  # pymupdf – C wrapper around MuPDF, already the fastest option
 from openai import OpenAI
 from PIL import Image
 

@@ -131,7 +131,7 @@ def generate_derived(bucket, file, collection):
                 raise ValueError("Cached PDF text does not match the uploaded book")
         else:
             # Text extraction only, no rechunking, OCR, image generation or indexing.
-            import fitz
+            import pymupdf as fitz
             pdf = directory / stored_name
             bucket.blob(storage_key).download_to_filename(str(pdf))
             with fitz.open(pdf) as document:

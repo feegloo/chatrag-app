@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-import fitz
+import pymupdf as fitz
 
 from .chunkers import Chunk
 from .extractors import _reflow_pdf_text, _sanitize_text, ocr_pdf_page, page_needs_ocr

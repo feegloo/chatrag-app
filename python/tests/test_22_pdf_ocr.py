@@ -23,7 +23,7 @@ import threading
 from pathlib import Path
 from unittest.mock import patch
 
-import fitz
+import pymupdf as fitz
 import pytest
 
 from shared.streaming_pdf import (

@@ -106,7 +106,7 @@ def _ocr_prefetch_welcome(
     receives a welcome message before full indexing completes.  The rest of
     the pages are processed normally by the main pipeline.
     """
-    import fitz  # lazy — only needed for scanned PDFs
+    import pymupdf as fitz  # lazy — only needed for scanned PDFs
 
     p = Path(file_path)
     try:

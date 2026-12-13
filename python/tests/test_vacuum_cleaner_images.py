@@ -53,7 +53,7 @@ class TestAspectRatioFilter:
 
     def test_decorative_line_is_skipped(self, output_dir):
         """A synthetically created thin-line PDF should produce no extracted images."""
-        import fitz
+        import pymupdf as fitz
 
         doc = fitz.open()
         page = doc.new_page(width=595, height=842)
@@ -78,7 +78,7 @@ class TestAspectRatioFilter:
         results = _extract_and_save_images(VACUUM_PDF, output_dir)
         for item in results:
             # We can verify by re-opening the saved PNG
-            import fitz
+            import pymupdf as fitz
             pix = fitz.Pixmap(item["image_path"])
             w, h = pix.width, pix.height
             if min(w, h) > 0:

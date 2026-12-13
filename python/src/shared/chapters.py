@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from .pdf_text import normalize_pdf_text
 

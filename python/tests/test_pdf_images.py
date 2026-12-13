@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import fitz
+import pymupdf as fitz
 import pytest
 from PIL import Image
 
@@ -117,7 +117,7 @@ class TestExtractAndSaveImages:
         import io
         import random
 
-        import fitz
+        import pymupdf as fitz
         from PIL import Image
 
         # Build a noisy PNG (seeded-random pixels, so it can't be compressed
@@ -322,7 +322,7 @@ class TestExtractPdfImages:
 
     def test_empty_pdf_returns_empty(self, tmp_path, output_dir):
         """A PDF with no images should return empty list."""
-        import fitz
+        import pymupdf as fitz
 
         doc = fitz.open()
         page = doc.new_page()

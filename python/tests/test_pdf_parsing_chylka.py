@@ -16,7 +16,7 @@ from cloud worker failures (Cloud Run Job dispatch/execution failures).
 import tempfile
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 import pytest
 from pypdf import PdfReader
 
