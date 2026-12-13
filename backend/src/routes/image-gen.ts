@@ -230,7 +230,8 @@ imageGenRouter.post('/generate-image', async (ctx) => {
   // buttons like "Generate an image inspired by: Screenshot 🎨" where the
   // original uploaded image is the intended subject. On Cloud Run the
   // file may live only in GCS on a different instance, so hydrate it.
-  const selectedReferences = referenceImageFileNames?.length ? referenceImageFileNames : referencesForQuestion(question, characterImages(data.messages))
+  const selectedReferences = referenceImageFileNames?.length ? [...new Set(referenceImageFileNames.flatMap(name => name.split(',')).map(name => name.trim()).filter(Boolean))] : referencesForQuestion(question, characterImages(data.messages))
+  if (selectedReferences.length > 4) ctx.throw(400, 'At most four reference images are supported')
   const canHydrateFromGcs = config.storageProvider === 'gcs' && Boolean(config.gcsBucket)
   const referenceImagePaths = await resolveReferenceImagePaths({
     explicitFileNames: selectedReferences,
@@ -374,7 +375,8 @@ imageGenRouter.post('/generate-image-stream', async (ctx) => {
     : getWelcomeMessages(data.messages)
   const chatHistory = buildChatHistory(data.messages).slice(-6)
   const storageDir = path.join(config.storageRoot, data.conversation.storage_namespace)
-  const selectedReferences = referenceImageFileNames?.length ? referenceImageFileNames : referencesForQuestion(question, characterImages(data.messages))
+  const selectedReferences = referenceImageFileNames?.length ? [...new Set(referenceImageFileNames.flatMap(name => name.split(',')).map(name => name.trim()).filter(Boolean))] : referencesForQuestion(question, characterImages(data.messages))
+  if (selectedReferences.length > 4) ctx.throw(400, 'At most four reference images are supported')
   const canHydrateFromGcs = config.storageProvider === 'gcs' && Boolean(config.gcsBucket)
   const referenceImagePaths = await resolveReferenceImagePaths({
     explicitFileNames: selectedReferences,

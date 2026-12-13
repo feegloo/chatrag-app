@@ -20,7 +20,8 @@ import { buildUserWikiViaApi } from '../python/user-wiki.js'
 import { answerQuestion } from '../python/answering.js'
 import { generateImage } from '../python/image-gen.js'
 import { ensureCollectionIndexed } from '../python/reindex.js'
-import { enrichCharacterImageActions } from '../utils/character-images.js'
+import { resolveReferenceImagePaths } from '../utils/reference-images.js'
+import { enrichCharacterImageActions, characterImages, referencesForQuestion, referenceCharacterInstruction, hydrateCharacterReference } from '../utils/character-images.js'
 import { buildChatHistory, getWelcomeMessages } from '../utils/chat-history.js'
 import { config } from '../config.js'
 import { getConversationToken } from '../utils/request.js'
@@ -37,8 +38,8 @@ import {
   mergeCitationsWithReusedImage,
 } from '../utils/inspired-image.js'
 import { findReusableImage, registerReusableImage } from '../python/reusable-image.js'
-import { insertGeneratedImage } from '../repositories/generated-images.js'
-import { restoreIndexingArtifacts, uploadLocalFileToGcs } from '../storage/gcs-storage.js'
+import { insertGeneratedImage, getGeneratedImageById } from '../repositories/generated-images.js'
+import { restoreIndexingArtifacts, uploadLocalFileToGcs, downloadFromGcs } from '../storage/gcs-storage.js'
 import { getRequestId, startHeartbeat } from '../middleware/requestId.js'
 import { resolveConversationLanguage } from '../utils/conversation-language.js'
 
@@ -309,7 +310,9 @@ askRouter.post('/ask', async (ctx) => {
           preferredSourceFiles,
         })
 
-        if (match && shouldReuseImage()) {
+        const images = characterImages(data.messages)
+        const autoReferences = referencesForQuestion(imageQuestion, images)
+        if (match && !autoReferences.length && shouldReuseImage()) {
           const reusedUrl = `/api/storage/${match.conversation_id}/${match.file_name}`
           const reused = {
             imageUrl: reusedUrl,
@@ -343,7 +346,17 @@ askRouter.post('/ask', async (ctx) => {
           { conversationId, assistantMsgId, answerLen: (payload.answer || '').length },
           'auto-image generation start',
         )
+        const referenceImagePaths = autoReferences.length ? await resolveReferenceImagePaths({
+          explicitFileNames: autoReferences, allowedGeneratedFileNames: images.map(image => image.fileName),
+          files: data.files, storageRoot: config.storageRoot, storageDir,
+          hydrateFromGcs: (storageKey, localPath) => hydrateCharacterReference({
+            storageKey, localPath, images, storageRoot: config.storageRoot, getImage: getGeneratedImageById,
+            download: config.storageProvider === 'gcs' ? downloadFromGcs : undefined,
+          }),
+        }) : []
         const result = await generateImage({
+          referenceImagePaths,
+          referenceImageInstruction: referenceCharacterInstruction(autoReferences, images),
           question: imageQuestion,
           storageDir,
           welcomeMessages,
@@ -375,7 +388,8 @@ askRouter.post('/ask', async (ctx) => {
         const autoResult = {
           fileName: result.file_name,
           imageUrl,
-          imageTitle: result.image_title || 'Illustration',
+          imageTitle: (result.image_title || 'Illustration') + (result.characters?.length ? ` (${result.characters.join(', ')})` : ''),
+          characters: result.characters || [],
           imagePrompt: result.image_prompt,
           imageSources,
         }

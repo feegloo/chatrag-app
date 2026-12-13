@@ -3,7 +3,11 @@ import fs from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { getConversation } from '/app/backend/dist/repositories/conversations.js'
 import { query } from '/app/backend/dist/db.js'
-import { characterImages, enrichCharacterImageActions, latestCharacterReferences } from '/app/backend/dist/utils/character-images.js'
+import { characterImages, enrichCharacterImageActions, latestCharacterReferences, referenceCharacterInstruction, hydrateCharacterReference } from '/app/backend/dist/utils/character-images.js'
+import { resolveReferenceImagePaths } from '/app/backend/dist/utils/reference-images.js'
+import { getGeneratedImageById } from '/app/backend/dist/repositories/generated-images.js'
+import { config } from '/app/backend/dist/config.js'
+import { downloadFromGcs } from '/app/backend/dist/storage/gcs-storage.js'
 const conversationId = '7oGhclnz27qE0gwf'
 const before = await getConversation(conversationId)
 if (!before.conversation || before.conversation.status !== 'ready') throw Error('Lalka must be ready')
@@ -66,7 +70,23 @@ const after = await getConversation(conversationId)
 const images = characterImages(after.messages)
 const names = [...new Set(images.flatMap(image => image.characters))].sort()
 if (after.messages.length !== before.messages.length) throw Error('Message count changed during verification')
-const report = { conversationId, imagesUpdated: imageCount, messagesWithActionsUpdated: actionCount,
+const sampleCharacters = ['Wokulski', 'Wąsowska'].filter(name => names.includes(name))
+const sampleRefs = latestCharacterReferences(sampleCharacters, images)
+if (!sampleRefs.length && images.length) throw Error('Lalka has no usable named character reference')
+const storageDir = `${config.storageRoot}/${after.conversation.storage_namespace}`
+const resolvedPaths = await resolveReferenceImagePaths({ explicitFileNames: sampleRefs,
+  allowedGeneratedFileNames: images.map(image => image.fileName), files: after.files, storageRoot: config.storageRoot, storageDir,
+  hydrateFromGcs: (storageKey, localPath) => hydrateCharacterReference({ storageKey, localPath, images,
+    storageRoot: config.storageRoot, getImage: getGeneratedImageById, download: downloadFromGcs }),
+})
+for (const file of resolvedPaths) {
+  const bytes = await fs.readFile(file)
+  if (bytes.length < 100) throw Error('Empty character reference file')
+}
+const instruction = referenceCharacterInstruction(sampleRefs, images)
+if (sampleCharacters.some(name => !instruction.includes(name))) throw Error('Missing reference identity instruction')
+const report = { conversationId, sampleCharacters, sampleReferenceFiles: sampleRefs, verifiedReferenceFilesLoaded: resolvedPaths.length,
+  generatorIdentityInstructionVerified: true, imagesUpdated: imageCount, messagesWithActionsUpdated: actionCount,
   namedImages: images.filter(image => image.characters.length).length, totalEligibleImages: images.length,
   characterNames: names, latestReferences: Object.fromEntries(names.map(name => [name, latestCharacterReferences([name], images)])),
   sourceImageFilesUnchanged: true, originalMessagesPreserved: true }
