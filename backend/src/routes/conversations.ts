@@ -1,3 +1,4 @@
+import { normalizeError } from '../utils/errors.js'
 import Router from '@koa/router'
 import multer from '@koa/multer'
 import path from 'node:path'
@@ -566,7 +567,8 @@ conversationsRouter.post(
           try {
             const origName = storedToOriginal[fileName] || fileName
             await updateFileMetadata(conversationId, origName, metadata)
-          } catch (err: any) {
+          } catch (caught) {
+            const err = normalizeError(caught)
             logger.error({ err, conversationId, fileName }, 'metadata update error')
           }
         }
@@ -703,7 +705,8 @@ conversationsRouter.post('/conversations/:conversationId/access-requests', async
     })
 
     ctx.body = { requestId, status: 'pending' }
-  } catch (err: any) {
+  } catch (caught) {
+    const err = normalizeError(caught)
     logger.error({ err, conversationId }, 'access-request error')
     ctx.status = 500
     ctx.body = { error: 'Failed to create access request' }
@@ -732,7 +735,8 @@ conversationsRouter.get(
         status: request.status,
         editorPassword: request.editor_token || null,
       }
-    } catch (err: any) {
+    } catch (caught) {
+      const err = normalizeError(caught)
       logger.error({ err, conversationId, requestId }, 'get-access-request error')
       ctx.status = 500
       ctx.body = { error: 'Failed to get access request' }
@@ -793,7 +797,8 @@ conversationsRouter.post(
       await approveAccessRequest(conversationId, requestId, editorPassword)
 
       ctx.body = { requestId, status: 'approved', editorPassword }
-    } catch (err: any) {
+    } catch (caught) {
+      const err = normalizeError(caught)
       logger.error({ err, conversationId, requestId }, 'approve-access-request error')
       ctx.status = 500
       ctx.body = { error: 'Failed to approve access request' }
@@ -923,7 +928,7 @@ conversationsRouter.get('/messages/:messageId', async (ctx) => {
         originalName: string
         mimeType: string
         sizeBytes: number
-        metadata: any | null
+        metadata: Record<string, unknown> | null
       }>
     | undefined
   if (uploadedFileNames?.length) {
@@ -988,8 +993,8 @@ conversationsRouter.get('/messages/:messageId/threads', async (ctx) => {
     threads: threads.map((t) => ({
       conversationId: t.id,
       displayName: t.display_name,
-      messageCount: (t as any).message_count || 0,
-      lastUserId: (t as any).last_user_id || 0,
+      messageCount: t.message_count || 0,
+      lastUserId: t.last_user_id || 0,
     })),
   }
 })
@@ -1068,8 +1073,8 @@ conversationsRouter.get('/conversations/:conversationId/threads', async (ctx) =>
     threads: threads.map((t) => ({
       conversationId: t.id,
       displayName: t.display_name,
-      messageCount: (t as any).message_count || 0,
-      lastUserId: (t as any).last_user_id || 0,
+      messageCount: t.message_count || 0,
+      lastUserId: t.last_user_id || 0,
     })),
   }
 })

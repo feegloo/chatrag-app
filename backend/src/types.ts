@@ -25,7 +25,7 @@ export type UploadedFileRecord = {
   mime_type: string
   size_bytes: number
   storage_key: string
-  metadata_json?: any
+  metadata_json?: Record<string, unknown>
 }
 
 export type SuggestedQuestionRecord = {
@@ -55,7 +55,7 @@ export type ConversationMessageRecord = {
   conversation_id: string
   role: 'user' | 'assistant'
   content: string
-  citations_json: any
+  citations_json: MessageCitations | null
   user_id: number
   created_at?: string
 }
@@ -64,3 +64,23 @@ export type UserFingerprintRecord = {
   fingerprint: string
   user_id: number
 }
+
+
+export type Citation = {
+  chunkId?: string
+  citationNumber?: number
+  [key: string]: unknown
+}
+
+export type CitationMetadata = {
+  citations?: Citation[]
+  _uploadedFileNames?: string[]
+  _generatedImageDescription?: string
+  _imageSources?: Citation[]
+  _imageCharacters?: string[]
+  _reusedImage?: { sourceConversationId: string; sourceImageId: string }
+}
+
+// Stored messages use either a citation array or an object carrying image/upload metadata.
+// Arrays may be read through the same optional metadata properties for legacy callers.
+export type MessageCitations = CitationMetadata | (Citation[] & CitationMetadata)

@@ -1,4 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+afterEach(() => vi.restoreAllMocks());
+
+// Diagram fallback tests do not require a browser's SVG layout engine.
+vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), render: vi.fn().mockRejectedValue(new Error('SVG layout unavailable in fixture')) } }));
 
 // ── Mock pdfFonts so tests don't need real font files ──
 vi.mock('../../src/utils/pdfFonts', () => ({
@@ -203,11 +208,13 @@ describe('printContentAsPdf', () => {
 
 describe('printContentAsPdf – mermaid blocks', () => {
   it('replaces mermaid blocks with [Diagram] placeholder', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const md = '```mermaid\ngraph TD\nA-->B\n```';
     await printContentAsPdf(md, 'test');
 
     const allText = allTextStrings().join(' ');
     expect(allText).toContain('[Diagram could not be rendered]');
+    expect(warning).toHaveBeenCalledWith('Failed to render mermaid diagram for PDF:', expect.any(Error));
     expect(allText).not.toContain('graph TD');
   });
 });
@@ -216,6 +223,8 @@ describe('printContentAsPdf – mermaid blocks', () => {
 
 describe('printContentAsPdf – image caption cleanup', () => {
   it('strips <p class="image-caption"> HTML from PDF output', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Image unavailable in fixture'));
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const md = [
       '![Stirner](img.jpg)',
       '',
@@ -226,6 +235,7 @@ describe('printContentAsPdf – image caption cleanup', () => {
 
     const allText = allTextStrings().join(' ');
     expect(allText).not.toContain('<p');
+    expect(warning).toHaveBeenCalledWith('Failed to load markdown image for PDF:', expect.any(Error));
     expect(allText).not.toContain('image-caption');
     expect(allText).not.toContain('[1][2][3][4]');
   });

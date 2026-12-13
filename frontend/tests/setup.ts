@@ -20,6 +20,15 @@ import { appReady } from '../src/composables/appReady'
 // (e.g. ChatMessage's action-button overflow collapsing).
 appReady.value = true
 
+// Match the production document so KaTeX uses standards mode.
+if (!document.doctype) {
+  document.insertBefore(document.implementation.createDocumentType('html', '', ''), document.documentElement)
+}
+// happy-dom 12 omits Document.compatMode; expose the standards-mode value used by KaTeX.
+if (!('compatMode' in document)) {
+  Object.defineProperty(document, 'compatMode', { value: 'CSS1Compat', configurable: true })
+}
+
 // TextFade is imported directly by SFCs (so ``global.stubs`` doesn't
 // apply).  Replace it module-wide with a transparent passthrough so
 // imperative DOM edits made after mount survive Vue's <Transition>
@@ -27,7 +36,7 @@ appReady.value = true
 vi.mock('../src/components/TextFade.vue', () => ({
   default: defineComponent({
     name: 'TextFadeStub',
-    props: ['trigger'],
+    props: ['trigger', 'disabled'],
     setup(_props, { slots }) {
       return () => h(Fragment, null, [slots.default?.()])
     },
@@ -54,6 +63,7 @@ config.global.stubs = {
   ...(config.global.stubs ?? {}),
   VDropdown: {
     name: 'VDropdownStub',
+    props: ['theme', 'distance'],
     setup(_props, { slots, expose }) {
       expose({ hide: vDropdownHideSpy, show: () => {} })
       // Fragment root so the trigger stays a direct child of its parent

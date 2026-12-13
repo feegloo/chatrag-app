@@ -19,9 +19,9 @@ function buildTracingHeaders(traceId?: string): Headers {
 
 export async function enrichMetadata(options: {
   filePaths: string[]
-  exifMetadata?: Record<string, any>
+  exifMetadata?: Record<string, unknown>
   welcomeMessage?: string
-}): Promise<Record<string, any>> {
+}): Promise<Record<string, unknown>> {
   const response = await fetch(`${config.pythonServerUrl}/enrich-metadata`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -74,7 +74,7 @@ export async function indexConversation(options: {
 
 export type IndexStreamEvent = {
   event: 'welcome_message' | 'wiki_message' | 'c4_message' | 'page_progress' | 'complete' | 'error'
-  data: Record<string, any>
+  data: Record<string, unknown>
 }
 
 /**

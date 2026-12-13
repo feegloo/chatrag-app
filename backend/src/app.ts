@@ -1,3 +1,4 @@
+import { normalizeError } from './utils/errors.js'
 import Koa from 'koa'
 import cors from '@koa/cors'
 import bodyParser from 'koa-bodyparser'
@@ -115,8 +116,9 @@ export function createApp() {
               Sentry.setTag('trace_id', traceId)
             }
             try {
-              await apiRouter.routes()(ctx as any, next)
-            } catch (err: any) {
+              await apiRouter.routes()(ctx as Parameters<ReturnType<typeof apiRouter.routes>>[0], next)
+            } catch (caught) {
+              const err = normalizeError(caught)
               const status = err.status || err.statusCode || 500
               const message = err.message || 'Unknown error'
               logger.error(

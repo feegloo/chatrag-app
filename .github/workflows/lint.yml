@@ -1,4 +1,4 @@
-name: Lint & Test
+name: Python Lint & Test
 on: [push, pull_request]
 
 concurrency:
@@ -6,33 +6,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  frontend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: npm ci
-      - run: npm run lint
-      - run: npx vue-tsc --noEmit
-      - run: npm test
-
-  backend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: npm ci
-      - run: npm run lint
-      - run: npm test
-
   python:
     runs-on: ubuntu-latest
     defaults:
@@ -44,4 +17,7 @@ jobs:
         with: { python-version: '3.11' }
       - run: pip install -r requirements.txt ruff
       - run: ruff check .
-      # - run: python -m pytest -m "not slow"
+      - run: python -m pytest -m "not slow"
+        env:
+          OTEL_ENABLED: 'false'
+          OTEL_SDK_DISABLED: 'true'

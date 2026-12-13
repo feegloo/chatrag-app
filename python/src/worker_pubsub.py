@@ -17,10 +17,12 @@ load_dotenv(Path(__file__).parent / ".env")
 
 import sentry_sdk  # noqa: E402
 
+from shared.sentry_config import data_collection_options  # noqa: E402
+
 sentry_sdk.init(
     dsn=os.getenv("SENTRY_DSN"),
     environment=os.getenv("SENTRY_ENVIRONMENT", "dev"),
-    send_default_pii=True,
+    **data_collection_options(),
     traces_sample_rate=1.0,
     max_value_length=8192,
     enable_logs=True,

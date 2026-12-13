@@ -110,9 +110,8 @@ export async function getConversation(id: string, _role: ConversationRole = 'vie
   if (isThread) {
     const parentConvId = conversation.storage_namespace
 
-    const parentQueries: Promise<any>[] = [
-      // Fetch parent's welcome message contents for RAG prompt context
-      query<ConversationMessageRecord>(
+    const [welcomeResult, messageResult] = await Promise.all([
+      query<Pick<ConversationMessageRecord, 'content'>>(
         `SELECT content
          FROM conversation_messages
          WHERE conversation_id = $1 AND role = 'assistant'
@@ -120,25 +119,17 @@ export async function getConversation(id: string, _role: ConversationRole = 'vie
          ORDER BY created_at ASC`,
         [parentConvId],
       ),
-    ]
-
-    // Also fetch the branched-from message for message-level threads
-    if (conversation.parent_message_id) {
-      parentQueries.push(
-        query<ConversationMessageRecord>(
-          `SELECT id, conversation_id, role, content, citations_json, user_id, created_at
-           FROM conversation_messages
-           WHERE id = $1`,
-          [conversation.parent_message_id],
-        ),
-      )
-    }
-
-    const parentResults = await Promise.all(parentQueries)
-    parentWelcomeContents = parentResults[0].rows.map((m: ConversationMessageRecord) => m.content)
-    if (parentResults[1]) {
-      parentMessage = parentResults[1].rows[0] || null
-    }
+      conversation.parent_message_id
+        ? query<ConversationMessageRecord>(
+            `SELECT id, conversation_id, role, content, citations_json, user_id, created_at
+             FROM conversation_messages
+             WHERE id = $1`,
+            [conversation.parent_message_id],
+          )
+        : Promise.resolve(null),
+    ])
+    parentWelcomeContents = welcomeResult.rows.map((message) => message.content)
+    parentMessage = messageResult?.rows[0] || null
   }
 
   return {

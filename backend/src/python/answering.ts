@@ -8,7 +8,7 @@ export async function answerQuestion(options: {
   welcomeMessages?: string[]
   imageFilePaths?: string[]
   conversationImagePaths?: string[]
-  fileMetadata?: Record<string, any>
+  fileMetadata?: Record<string, unknown>
   storageDir?: string
   previousSuggestedQuestions?: string[]
   conversationName?: string

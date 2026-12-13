@@ -17,8 +17,8 @@ export function characterImages(messages: ConversationMessageRecord[]): Characte
     const crossConversation = match[1] !== m.conversation_id
     if (crossConversation && (reused?.sourceConversationId !== match[1] || !/^[a-f0-9-]{36}$/i.test(reused?.sourceImageId || ''))) return []
     const names = m.citations_json?._imageCharacters
-    return [{ fileName: crossConversation ? `character-ref-${reused.sourceImageId}-${match[2]}` : match[2], description,
-      ...(crossConversation ? { sourceImageId: reused.sourceImageId, sourceConversationId: match[1], sourceFileName: match[2] } : {}),
+    return [{ fileName: crossConversation && reused ? `character-ref-${reused.sourceImageId}-${match[2]}` : match[2], description,
+      ...(crossConversation && reused ? { sourceImageId: reused.sourceImageId, sourceConversationId: match[1], sourceFileName: match[2] } : {}),
       characters: Array.isArray(names) ? names.filter((n): n is string => typeof n === 'string') : [] }]
   })
 }

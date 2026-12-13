@@ -28,8 +28,6 @@ from pathlib import Path
 
 import fitz  # PyMuPDF
 
-from .pdf_text import extract_native_pdf_page
-
 from .chunkers import Chunk, split_into_chunks
 from .extractors import (
     IMAGE_EXTENSIONS,
@@ -44,6 +42,7 @@ from .extractors import (
     ocr_pdf_page,
     page_needs_ocr,
 )
+from .pdf_text import extract_native_pdf_page
 from .telemetry import log_processing_error, log_processing_event, trace_step
 
 logger = logging.getLogger(__name__)

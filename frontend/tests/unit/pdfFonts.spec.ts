@@ -1,17 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import jsPDF from 'jspdf';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 // Reset module state between tests by using dynamic imports
 describe('pdfFonts', () => {
-  const _fakeBase64 = 'AAAA'; // minimal valid base64
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    // Mock fetch to return fake font data with valid TTF magic bytes (0x00010000)
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      arrayBuffer: () => Promise.resolve(new Uint8Array([0, 1, 0, 0]).buffer),
-    } as unknown as Response);
+    // Exercise registration with the actual bundled fonts, without network I/O.
+    globalThis.fetch = vi.fn(async (url: string) => {
+      const fileName = url.split('/').pop();
+      const bytes = readFileSync(resolve(process.cwd(), 'public/fonts', fileName || ''));
+      return { ok: true, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) } as Response;
+    });
   });
 
   it('ensureFontsLoaded fetches both font files', async () => {

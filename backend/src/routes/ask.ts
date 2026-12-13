@@ -1,3 +1,4 @@
+import type { Citation } from '../types.js'
 import { canPostToConversation } from '../utils/conversation-access.js'
 import Router from '@koa/router'
 import path from 'node:path'
@@ -123,7 +124,7 @@ askRouter.post('/ask', async (ctx) => {
   const imageFilePaths = data.files
     .filter((f) => IMAGE_EXTENSIONS.has(path.extname(f.original_name).toLowerCase()))
     .map((f) => path.join(config.storageRoot, f.storage_key))
-  const fileMetadata: Record<string, any> = {}
+  const fileMetadata: Record<string, unknown> = {}
   for (const f of data.files) {
     if (f.metadata_json) fileMetadata[f.original_name] = f.metadata_json
   }
@@ -188,7 +189,7 @@ askRouter.post('/ask', async (ctx) => {
       const raw = msg.citations_json
       // Skip welcome/upload messages
       if (raw && !Array.isArray(raw) && raw._uploadedFileNames) continue
-      const citationsArray: any[] = Array.isArray(raw)
+      const citationsArray: Citation[] = Array.isArray(raw)
         ? raw
         : Array.isArray(raw?.citations)
           ? raw.citations

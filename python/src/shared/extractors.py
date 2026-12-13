@@ -22,8 +22,8 @@ from openai import OpenAI
 from PIL import Image
 
 from .config import get_settings
-from .pdf_text import normalize_pdf_text, extract_native_pdf_page
 from .llm_instrument import traced_openai_call
+from .pdf_text import extract_native_pdf_page, normalize_pdf_text
 
 logger = logging.getLogger(__name__)
 

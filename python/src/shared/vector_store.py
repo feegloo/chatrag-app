@@ -363,22 +363,20 @@ def _query_chunks_l2(
     result = collection.query(
         query_embeddings=[query_vector],
         n_results=top_k,
-        include=["documents", "metadatas", "distances", "embeddings"],
+        include=["documents", "metadatas", "distances"],
     )
 
     ids = result.get("ids", [[]])[0]
     documents = result.get("documents", [[]])[0]
     metadatas = result.get("metadatas", [[]])[0]
     distances = result.get("distances", [[]])[0]
-    embeddings = result.get("embeddings", [[]])[0]
 
     rows = []
-    for chunk_id, document, metadata, distance, doc_emb in zip(
-        ids, documents, metadatas, distances, embeddings, strict=False
+    for chunk_id, document, metadata, distance in zip(
+        ids, documents, metadatas, distances, strict=False
     ):
         if distance > max_distance:
             continue
-        cosine = _cosine_similarity(query_vector, list(doc_emb)) if doc_emb is not None else None
         rows.append(
             {
                 "chunk_id": chunk_id,
@@ -389,7 +387,6 @@ def _query_chunks_l2(
                 "chapter_number": metadata.get("chapter_number"),
                 "chapter_name": metadata.get("chapter_name") or None,
                 "distance": distance,
-                "cosine_similarity": cosine,
                 "metadata": metadata,
                 "image_name": metadata.get("image_name") or None,
             }

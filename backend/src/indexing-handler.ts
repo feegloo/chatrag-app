@@ -1,3 +1,4 @@
+import { normalizeError } from './utils/errors.js'
 /**
  * Stateless handler for indexing events emitted by the chatrag-worker.
  *
@@ -112,7 +113,8 @@ export async function handleIndexingEvent(
           event: 'wiki_ready',
           data: {},
         })
-      } catch (err: any) {
+      } catch (caught) {
+        const err = normalizeError(caught)
         console.error('[wiki message persist error]:', err.message)
       }
       return
@@ -161,7 +163,7 @@ async function handleWelcomeMessage(
   ctx: JobContext,
 ): Promise<void> {
   const welcomeMessage = (payload.welcome_message as string) || ''
-  const fileMetadata = (payload.file_metadata as Record<string, any>) || {}
+  const fileMetadata = (payload.file_metadata as Record<string, unknown>) || {}
   const uploadedFileNames = ctx.uploadedFileNames
   const storedToOriginal = ctx.storedToOriginal
   const suggestedQuestions = (payload.suggested_questions as string[]) || []
@@ -184,7 +186,8 @@ async function handleWelcomeMessage(
     try {
       const origName = storedToOriginal[fileName] || fileName
       await updateFileMetadata(conversationId, origName, metadata)
-    } catch (err: any) {
+    } catch (caught) {
+      const err = normalizeError(caught)
       console.error(`[metadata update error for ${fileName}]:`, err.message)
     }
   }
@@ -206,7 +209,7 @@ async function handleComplete(
   const suggestedQuestions = (payload.suggested_questions as string[]) || []
   const finalWelcomeMessage = (payload.welcome_message as string) || ''
   const uploadedFileNames = ctx.uploadedFileNames
-  const fileMetadata = (payload.file_metadata as Record<string, any>) || {}
+  const fileMetadata = (payload.file_metadata as Record<string, unknown>) || {}
   const storedToOriginal = ctx.storedToOriginal
   // Read the last page_progress payload we persisted to indexing_events so
   // the welcome-UPDATE footer can say "after OCR-ing N/M pages". This
@@ -239,7 +242,8 @@ async function handleComplete(
       try {
         const origName = storedToOriginal[fileName] || fileName
         await updateFileMetadata(conversationId, origName, metadata)
-      } catch (err: any) {
+      } catch (caught) {
+        const err = normalizeError(caught)
         console.error(`[metadata update error for ${fileName}]:`, err.message)
       }
     }
@@ -253,7 +257,8 @@ async function handleComplete(
         parsedPages,
         totalPages,
       )
-    } catch (err: any) {
+    } catch (caught) {
+      const err = normalizeError(caught)
       console.error('[welcome update error]:', err.message)
     }
   }
@@ -296,7 +301,7 @@ async function findExistingWelcomeMessageId(
 async function readLatestPageProgress(
   conversationId: string,
 ): Promise<{ parsedPages: number; totalPages: number }> {
-  const res = await query<{ payload: any }>(
+  const res = await query<{ payload: { parsed?: number; total?: number } }>(
     `SELECT payload FROM indexing_events
       WHERE conversation_id = $1 AND event_type = 'page_progress'
       ORDER BY id DESC

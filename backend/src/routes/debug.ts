@@ -1,4 +1,5 @@
 import Router from '@koa/router'
+import type { Context } from 'koa'
 import { timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -23,7 +24,7 @@ function safeEq(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB)
 }
 
-function isAuthorized(ctx: any): boolean {
+function isAuthorized(ctx: Context): boolean {
   const auth = ctx.headers.authorization
   if (!auth || !auth.startsWith('Basic ')) return false
   const decoded = Buffer.from(auth.slice(6), 'base64').toString()

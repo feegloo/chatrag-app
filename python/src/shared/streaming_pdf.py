@@ -33,10 +33,9 @@ from typing import Literal
 
 import fitz
 
-from .pdf_text import extract_native_pdf_page
-
 from .chunkers import Chunk
 from .extractors import _reflow_pdf_text, _sanitize_text, ocr_pdf_page, page_needs_ocr
+from .pdf_text import extract_native_pdf_page
 
 logger = logging.getLogger(__name__)
 

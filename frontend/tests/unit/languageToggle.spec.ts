@@ -1,6 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
+
+afterEach(() => vi.restoreAllMocks());
 
 // Mock the api module
 const detectLanguageMock = vi.fn();
@@ -823,6 +825,7 @@ describe("LanguageToggle", () => {
     });
 
     it("retries after an error on next click", async () => {
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
       Object.defineProperty(navigator, "language", { value: "pl", configurable: true });
       detectLanguageMock.mockResolvedValue({ language: "en", confidence: 0.99 });
 
@@ -838,6 +841,8 @@ describe("LanguageToggle", () => {
       await flushPromises();
       expect((wrapper.vm as any).currentLang).toBe("en"); // unchanged — text never blanked
       expect((wrapper.vm as any).translating).toBe(false);
+
+      expect(errorLog).toHaveBeenCalledWith("Translation failed:", expect.any(Error));
 
       // Second click issues a fresh request (errored promise was cleared)
       translateTextsMock.mockImplementation(async (texts: string[]) => ({

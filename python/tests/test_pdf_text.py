@@ -28,7 +28,7 @@ def test_legacy_pdf_spacing_uses_geometry():
                 return 'teగsameగ'
             chars = [
                 {'c': c, 'bbox': [x, 0, x + 2, 10], 'origin': [x, 8]}
-                for c, x in zip('teగsameగ', [0, 2, 4, 9, 11, 13, 15, 17])
+                for c, x in zip('teగsameగ', [0, 2, 4, 9, 11, 13, 15, 17], strict=True)
             ]
             return {'blocks': [{'lines': [{'spans': [{'size': 10, 'chars': chars}]}]}]}
 

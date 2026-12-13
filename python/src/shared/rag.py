@@ -970,7 +970,7 @@ def answer_with_citations(
 
         # Send the rendered prompt to Sentry with full text as attachment
         # (breadcrumbs get [Filtered] by data scrubbing, attachments don't)
-        with sentry_sdk.push_scope() as scope:
+        with sentry_sdk.isolation_scope() as scope:
             scope.set_extra("conversation_id", conversation_id)
             scope.set_extra("question", question)
             scope.set_extra("prompt_length", len(rendered_prompt))

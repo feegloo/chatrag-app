@@ -1,3 +1,4 @@
+import { normalizeError } from '../utils/errors.js'
 import Router from '@koa/router'
 import { config } from '../config.js'
 
@@ -104,7 +105,8 @@ translateRouter.post('/translate', async (ctx) => {
         : await googleTranslate(texts, targetLang, sourceLang)
 
     ctx.body = { translations }
-  } catch (err: any) {
+  } catch (caught) {
+    const err = normalizeError(caught)
     console.error('Translation error:', err.message)
     ctx.status = 502
     ctx.body = { error: 'Translation service unavailable' }
@@ -132,7 +134,8 @@ translateRouter.post('/detect-language', async (ctx) => {
         : await googleDetectLanguage(text)
 
     ctx.body = result
-  } catch (err: any) {
+  } catch (caught) {
+    const err = normalizeError(caught)
     console.error('Language detection error:', err.message)
     ctx.status = 502
     ctx.body = { error: 'Language detection service unavailable' }

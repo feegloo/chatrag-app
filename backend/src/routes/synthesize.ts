@@ -1,3 +1,4 @@
+import { normalizeError } from '../utils/errors.js'
 import Router from '@koa/router'
 import { config } from '../config.js'
 import { Translate } from '@google-cloud/translate/build/src/v2/index.js'
@@ -82,7 +83,8 @@ synthesizeRouter.post('/synthesize', async (ctx) => {
     ctx.set('Content-Length', String(audioBuffer.length))
     ctx.set('Cache-Control', 'no-store')
     ctx.body = audioBuffer
-  } catch (err: any) {
+  } catch (caught) {
+    const err = normalizeError(caught)
     console.error('TTS synthesis error:', err.message)
     ctx.status = 502
     ctx.body = { error: 'TTS service unavailable' }
@@ -118,7 +120,8 @@ async function getWordTimestamps(
       words?: Array<{ word: string; start: number; end: number }>
     }
     return data.words || []
-  } catch (err: any) {
+  } catch (caught) {
+    const err = normalizeError(caught)
     console.error('Whisper transcription error:', err.message)
     return []
   }
@@ -134,7 +137,8 @@ async function translateForCaptions(
     if (sourceLang) options.from = sourceLang
     const [translation] = await translateClient.translate(text, options)
     return Array.isArray(translation) ? translation[0] : translation
-  } catch (err: any) {
+  } catch (caught) {
+    const err = normalizeError(caught)
     console.error('Translation for captions error:', err.message)
     return undefined
   }
@@ -232,7 +236,8 @@ synthesizeRouter.post('/synthesize-with-captions', async (ctx) => {
       captions: finalCaptions,
       ...(translatedText ? { translatedText } : {}),
     }
-  } catch (err: any) {
+  } catch (caught) {
+    const err = normalizeError(caught)
     console.error('TTS with captions error:', err.message)
     ctx.status = 502
     ctx.body = { error: 'TTS service unavailable' }

@@ -13,7 +13,7 @@ pool.on('error', (err) => {
   console.error('[db] idle client error', err)
 })
 
-export async function query<T extends QueryResultRow = any>(sql: string, params: any[] = []) {
+export async function query<T extends QueryResultRow = QueryResultRow>(sql: string, params: unknown[] = []) {
   return pool.query<T>(sql, params)
 }
 

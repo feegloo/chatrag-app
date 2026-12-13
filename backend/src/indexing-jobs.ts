@@ -168,7 +168,7 @@ export async function getEventsSince(
       LIMIT $3`,
     [conversationId, sinceId, limit],
   )
-  return result.rows.map((row: any) => ({
+  return result.rows.map((row) => ({
     id: Number(row.id),
     event_type: row.event_type,
     payload: row.payload ?? {},

@@ -1,3 +1,4 @@
+import { normalizeError } from '../utils/errors.js'
 import Router from '@koa/router'
 import multer from '@koa/multer'
 import path from 'node:path'
@@ -73,7 +74,7 @@ class IndexingError extends Error {
  * Extract a user-facing error message from an indexing stream error event.
  * Recognises the 'sexual_content' error code and returns a clean message.
  */
-function resolveIndexingError(data: Record<string, any>): IndexingError {
+function resolveIndexingError(data: Record<string, unknown>): IndexingError {
   const code = data.error_code as string | undefined
   const raw = (data.error as string) || 'Indexing failed'
   if (code === 'sexual_content') {
@@ -98,7 +99,8 @@ async function cleanupRejectedUpload(
   // 1. Remove conversation + all child rows (CASCADE on uploaded_files etc.)
   try {
     await deleteConversation(conversationId)
-  } catch (err: any) {
+  } catch (caught) {
+    const err = normalizeError(caught)
     logger.error({ conversationId, err: err.message }, 'cleanup: failed to delete conversation')
   }
 
@@ -114,7 +116,8 @@ async function cleanupRejectedUpload(
     }
     try {
       await fs.unlink(resolved)
-    } catch (err: any) {
+    } catch (caught) {
+      const err = normalizeError(caught)
       logger.debug({ filePath, err: err.message }, 'cleanup: could not delete file')
     }
   }
@@ -260,7 +263,7 @@ uploadRouter.post('/upload', upload.array('files'), async (ctx) => {
         for await (const { event, data } of stream) {
           if (event === 'welcome_message') {
             const welcomeMessage = (data.welcome_message as string) || ''
-            const fileMetadata = (data.file_metadata as Record<string, any>) || {}
+            const fileMetadata = (data.file_metadata as Record<string, unknown>) || {}
             const earlySuggestedQuestions = (data.suggested_questions as string[]) || []
             const fallbackMessage =
               welcomeMessage ||
@@ -275,7 +278,8 @@ uploadRouter.post('/upload', upload.array('files'), async (ctx) => {
               try {
                 const origName = storedToOriginal[fileName] || fileName
                 await updateFileMetadata(conversationId, origName, metadata)
-              } catch (err: any) {
+              } catch (caught) {
+                const err = normalizeError(caught)
                 console.error(`[metadata update error for ${fileName}]:`, err.message)
               }
             }
@@ -306,7 +310,8 @@ uploadRouter.post('/upload', upload.array('files'), async (ctx) => {
                   event: 'wiki_ready',
                   data: {},
                 })
-              } catch (err: any) {
+              } catch (caught) {
+                const err = normalizeError(caught)
                 console.error('[wiki message persist error]:', err.message)
               }
             }
@@ -325,7 +330,7 @@ uploadRouter.post('/upload', upload.array('files'), async (ctx) => {
             // If welcome message was not emitted earlier (no on_progress callback hit),
             // insert it now as a fallback
             if (!welcomeMessageId) {
-              const fileMetadata = (data.file_metadata as Record<string, any>) || {}
+              const fileMetadata = (data.file_metadata as Record<string, unknown>) || {}
               const fallbackMessage =
                 finalWelcomeMessage ||
                 `## ${uploadedFileNames.join(', ')}\n\nFile uploaded and ready. Ask me anything about ${uploadedFileNames.length === 1 ? 'this document' : 'these documents'}.`
@@ -339,7 +344,8 @@ uploadRouter.post('/upload', upload.array('files'), async (ctx) => {
                 try {
                   const origName = storedToOriginal[fileName] || fileName
                   await updateFileMetadata(conversationId, origName, metadata)
-                } catch (err: any) {
+                } catch (caught) {
+                  const err = normalizeError(caught)
                   console.error(`[metadata update error for ${fileName}]:`, err.message)
                 }
               }
@@ -355,7 +361,8 @@ uploadRouter.post('/upload', upload.array('files'), async (ctx) => {
                   latestParsed,
                   latestTotal,
                 )
-              } catch (err: any) {
+              } catch (caught) {
+                const err = normalizeError(caught)
                 console.error('[welcome update error]:', err.message)
               }
             }
@@ -375,7 +382,8 @@ uploadRouter.post('/upload', upload.array('files'), async (ctx) => {
             throw resolveIndexingError(data)
           }
         }
-      } catch (error: any) {
+      } catch (caught) {
+        const error = normalizeError(caught)
         if (error instanceof IndexingError && error.code === 'sexual_content') {
           await cleanupRejectedUpload(conversationId, absolutePaths)
           emitConversationEvent(conversationId, {
@@ -604,7 +612,7 @@ uploadRouter.post('/upload/finalize', async (ctx) => {
         for await (const { event, data } of stream) {
           if (event === 'welcome_message') {
             const welcomeMessage = (data.welcome_message as string) || ''
-            const fileMetadata = (data.file_metadata as Record<string, any>) || {}
+            const fileMetadata = (data.file_metadata as Record<string, unknown>) || {}
             const earlySuggestedQuestions = (data.suggested_questions as string[]) || []
             const fallbackMessage =
               welcomeMessage ||
@@ -619,7 +627,8 @@ uploadRouter.post('/upload/finalize', async (ctx) => {
               try {
                 const origName = storedToOriginal[fileName] || fileName
                 await updateFileMetadata(conversationId as string, origName, metadata)
-              } catch (err: any) {
+              } catch (caught) {
+                const err = normalizeError(caught)
                 console.error(`[metadata update error for ${fileName}]:`, err.message)
               }
             }
@@ -645,7 +654,8 @@ uploadRouter.post('/upload/finalize', async (ctx) => {
                   event: 'wiki_ready',
                   data: {},
                 })
-              } catch (err: any) {
+              } catch (caught) {
+                const err = normalizeError(caught)
                 console.error('[wiki message persist error]:', err.message)
               }
             }
@@ -664,7 +674,8 @@ uploadRouter.post('/upload/finalize', async (ctx) => {
                   event: 'c4_ready',
                   data: {},
                 })
-              } catch (err: any) {
+              } catch (caught) {
+                const err = normalizeError(caught)
                 console.error('[c4 message persist error]:', err.message)
               }
             }
@@ -672,7 +683,7 @@ uploadRouter.post('/upload/finalize', async (ctx) => {
             const suggestedQuestions = (data.suggested_questions as string[]) || []
             const finalWelcomeMessage = (data.welcome_message as string) || ''
             if (!welcomeMessageId) {
-              const fileMetadata = (data.file_metadata as Record<string, any>) || {}
+              const fileMetadata = (data.file_metadata as Record<string, unknown>) || {}
               const fallbackMessage =
                 finalWelcomeMessage ||
                 `## ${uploadedFileNames.join(', ')}\n\nFile uploaded and ready. Ask me anything about ${uploadedFileNames.length === 1 ? 'this document' : 'these documents'}.`
@@ -686,7 +697,8 @@ uploadRouter.post('/upload/finalize', async (ctx) => {
                 try {
                   const origName = storedToOriginal[fileName] || fileName
                   await updateFileMetadata(conversationId, origName, metadata)
-                } catch (err: any) {
+                } catch (caught) {
+                  const err = normalizeError(caught)
                   console.error(`[metadata update error for ${fileName}]:`, err.message)
                 }
               }
@@ -698,7 +710,8 @@ uploadRouter.post('/upload/finalize', async (ctx) => {
                   latestParsed,
                   latestTotal,
                 )
-              } catch (err: any) {
+              } catch (caught) {
+                const err = normalizeError(caught)
                 console.error('[welcome update error]:', err.message)
               }
             }
@@ -718,7 +731,8 @@ uploadRouter.post('/upload/finalize', async (ctx) => {
             throw resolveIndexingError(data)
           }
         }
-      } catch (error: any) {
+      } catch (caught) {
+        const error = normalizeError(caught)
         if (error instanceof IndexingError && error.code === 'sexual_content') {
           await cleanupRejectedUpload(conversationId, absolutePaths)
           emitConversationEvent(conversationId, {

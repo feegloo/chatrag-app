@@ -488,7 +488,7 @@ imageGenRouter.post('/generate-image-stream', async (ctx) => {
         if (!send('prompt_ready', evt.data as unknown as Record<string, unknown>)) return
       } else if (evt.event === 'partial') {
         partialCount++
-        logger.info(`🎬 Backend forwarding partial #${partialCount} (index=${(evt.data as any)?.index})`)
+        logger.info(`🎬 Backend forwarding partial #${partialCount} (index=${evt.data.index})`)
         if (!send('partial', evt.data as unknown as Record<string, unknown>)) {
           logger.warn('⚠️ Failed to send partial event - stream may be closed')
           return
@@ -497,7 +497,7 @@ imageGenRouter.post('/generate-image-stream', async (ctx) => {
         logger.info('🎬 Backend received completion event')
         finalResult = evt.data
       } else if (evt.event === 'error') {
-        logger.error(`❌ Backend received error event: ${(evt.data as any)?.error}`)
+        logger.error(`❌ Backend received error event: ${evt.data.error}`)
         send('error', evt.data as unknown as Record<string, unknown>)
         cleanup()
         if (!isStreamClosed(res)) res.end()
