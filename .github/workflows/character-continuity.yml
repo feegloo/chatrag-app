@@ -1,4 +1,5 @@
 name: Deploy character image continuity and repair Lalka metadata
+# Includes automatic illustrations and verification against actual GCS reference files.
 on:
   push:
     branches: [main]
