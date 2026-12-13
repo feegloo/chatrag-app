@@ -1,4 +1,5 @@
 name: Deploy lint fixes and restore the L2 retrieval contract
+# Include the canonical PyMuPDF imports used by current SDK releases.
 on:
   push:
     branches: [main]
