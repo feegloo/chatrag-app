@@ -15,6 +15,7 @@ export async function generateImage(options: {
   size?: string
   quality?: ImageQuality
   referenceImagePaths?: string[]
+  referenceImageInstruction?: string
   conversationLanguageCode?: string
   conversationLanguageName?: string
 }) {
@@ -34,6 +35,7 @@ export async function generateImage(options: {
       size: DEFAULT_IMAGE_SIZE,
       quality: options.quality || 'low',
       reference_image_paths: options.referenceImagePaths || [],
+      reference_image_instruction: options.referenceImageInstruction || '',
       conversation_language_code: options.conversationLanguageCode || null,
       conversation_language_name: options.conversationLanguageName || null,
     }),
@@ -48,6 +50,7 @@ export async function generateImage(options: {
     file_name: string
     image_prompt: string
     image_title: string
+    characters?: string[]
     rag_sources?: Array<{
       chunk_id: string
       text: string
@@ -94,6 +97,7 @@ export type ImageStreamEvent =
         file_name: string
         image_prompt: string
         image_title: string
+    characters?: string[]
         rag_sources?: Array<{
           chunk_id: string
           text: string
@@ -120,6 +124,7 @@ export async function* generateImageStream(options: {
   size?: string
   quality?: ImageQuality
   referenceImagePaths?: string[]
+  referenceImageInstruction?: string
   conversationLanguageCode?: string
   conversationLanguageName?: string
   signal?: AbortSignal
@@ -140,6 +145,7 @@ export async function* generateImageStream(options: {
       size: DEFAULT_IMAGE_SIZE,
       quality: options.quality || 'low',
       reference_image_paths: options.referenceImagePaths || [],
+      reference_image_instruction: options.referenceImageInstruction || '',
       conversation_language_code: options.conversationLanguageCode || null,
       conversation_language_name: options.conversationLanguageName || null,
     }),

@@ -15,11 +15,6 @@ from .config import get_settings, uses_gpt_62
 from .context_budget import format_chat_history as _format_chat_history
 from .context_budget import get_context_limits
 from .context_budget import trim_prompt_to_budget as _trim_prompt_to_budget
-from .conversation_images import (
-    IMAGE_TOKEN_RESERVE,
-    prepare_conversation_images,
-    with_conversation_images,
-)
 from .lang_detect import detect_language as _detect_language
 from .languages import LANG_NAMES as _LANG_NAMES
 from .llm_instrument import traced_llm_call
@@ -956,13 +951,13 @@ def answer_with_citations(
             }
 
         # Trim context sections if total prompt would exceed the per-request token limit
-        image_blocks = prepare_conversation_images(conversation_image_paths, storage_dir)
-        text_budget = get_context_limits().prompt_tokens - len(image_blocks) * IMAGE_TOKEN_RESERVE
+        image_blocks = []  # Ordinary answers never attach conversation images.
+        text_budget = get_context_limits().prompt_tokens
         prompt_vars = _trim_prompt_to_budget(prompt_vars, prompt, max_tokens=text_budget)
 
         # Render the full prompt string and log it for debugging
         rendered_messages = prompt.format_messages(**prompt_vars)
-        model_messages = with_conversation_images(rendered_messages, image_blocks)
+        model_messages = rendered_messages
         chain = ChatPromptTemplate.from_messages(model_messages) | llm
         logger.info("Answer context: wiki_present=%s, images=%s, text_budget=%s",
                     bool(wiki_message), len(image_blocks), text_budget)

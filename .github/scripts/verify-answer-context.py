@@ -29,7 +29,7 @@ rag.traced_llm_call = traced
 rag.answer_with_citations(
     collection_name='verification-no-retrieval', conversation_id='7oGhclnz27qE0gwf',
     question='Kontynuuj opowieść', wiki_message=data['wiki'], chat_history=data['history'],
-    conversation_image_paths=data['paths'], storage_dir=data['storage_dir'],
+    storage_dir=data['storage_dir'],
     conversation_language_code='pl', conversation_language_name='Polski',
 )
 messages = captured['messages']
@@ -38,7 +38,7 @@ images = sum(sum(b.get('type') == 'image_url' for b in m.content)
              for m in messages if isinstance(m.content, list))
 assert data['wiki'] in text, 'Wiki did not reach the model'
 assert messages[0].content.startswith('Odpowiadasz'), 'Polish system prompt not selected'
-assert images == 3, 'Three actual image inputs did not reach the model'
+assert images == 0, 'Ordinary answers must not attach conversation images'
 limits = get_context_limits()
 assert limits.prompt_tokens == 850_000 and limits.history_tokens == 650_000
 print(json.dumps({'model': get_settings().openai_chat_model, 'wiki_in_model_input': True, 'wiki_characters': len(data['wiki']),

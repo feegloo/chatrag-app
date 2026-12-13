@@ -236,6 +236,7 @@ def generate_image(
     quality: str = "low",
     model: str | None = None,
     reference_image_paths: list[str] | None = None,
+    strict_reference_images: bool = False,
     output_format: str = "jpeg",
     output_compression: int = 85,
 ) -> dict:
@@ -258,6 +259,8 @@ def generate_image(
     model = model or settings.openai_image_model
 
     reference_paths = _validate_reference_paths(reference_image_paths)
+    if strict_reference_images and len(reference_paths) != len(reference_image_paths or []):
+        raise ValueError('A required character reference image could not be loaded')
 
     logger.info(
         f"🎨 Generating image: prompt='{prompt[:100]}...' size={size} "
@@ -296,25 +299,6 @@ def generate_image(
             **compression_kwarg,
         )
 
-    def _call_generate_only(p: str):
-        """Fallback: plain images.generate without any reference images."""
-        return client.images.generate(
-            model=model,
-            prompt=p,
-            n=1,
-            size=size,
-            quality=quality,
-            output_format=output_format,
-            **compression_kwarg,
-        )
-
-    def _is_moderation_blocked(exc: BaseException) -> bool:
-        from openai import BadRequestError
-        return (
-            isinstance(exc, BadRequestError)
-            and getattr(exc, "code", None) == "moderation_blocked"
-        )
-
     with tracer.start_as_current_span("image.generate", attributes=span_attrs):
         try:
             result = _call(prompt)
@@ -332,17 +316,8 @@ def generate_image(
             try:
                 result = _call(retry_prompt)
             except Exception as exc2:
-                # When images.edit is blocked by moderation (e.g. portrait prompts),
-                # fall back to images.generate without reference images, which uses
-                # a less restrictive content policy.
-                if reference_paths and _is_moderation_blocked(exc2):
-                    logger.warning(
-                        "⚠️ images.edit moderation blocked; "
-                        "retrying with images.generate (no reference images)"
-                    )
-                    result = _call_generate_only(retry_prompt)
-                else:
-                    raise
+                # Continuity references are mandatory. Never retry without the faces.
+                raise exc2
 
     image_data = result.data[0]
 
@@ -380,6 +355,7 @@ def generate_image_streaming(
     quality: str = "low",
     model: str | None = None,
     reference_image_paths: list[str] | None = None,
+    strict_reference_images: bool = False,
     # 3 partial frames gives the morph animation enough stages to look smooth
     # and, crucially, makes the FIRST intermediate arrive at ~25% of generation
     # time instead of ~50% (which is where a single partial lands).  More frames
@@ -425,6 +401,8 @@ def generate_image_streaming(
         stream_model = "gpt-image-2"
 
     reference_paths = _validate_reference_paths(reference_image_paths)
+    if strict_reference_images and len(reference_paths) != len(reference_image_paths or []):
+        raise ValueError('A required character reference image could not be loaded')
 
     logger.info(
         f"🎨 Streaming image: prompt='{prompt[:100]}...' size={size} "
@@ -504,6 +482,7 @@ def generate_image_streaming(
                     quality=quality,
                     model=stream_model,
                     reference_image_paths=reference_image_paths,
+                    strict_reference_images=strict_reference_images,
                 )
                 yield {
                     "type": "completed",
@@ -852,6 +831,7 @@ def build_image_prompt(
     chat_history: list[dict] | None = None,
     conversation_language_code: str | None = None,
     conversation_language_name: str | None = None,
+    reference_image_instruction: str = "",
 ) -> dict:
     """Build a DALL-E prompt, title, and source references from the user's question and context.
 
@@ -952,7 +932,12 @@ def build_image_prompt(
         "─────────────────────────────────────────────\n"
         "A list of 0-based integers from the provided chunks that most directly informed the "
         "image concept. Include 1–5 indices; use [] if none apply.\n\n"
-        'Output ONLY valid JSON: {"prompt": "...", "title": "...", "source_indices": [0, 2]}'
+        "OUTPUT 4 - CHARACTERS: list only named characters actually depicted. Use stable canonical "
+        "names from conversation image metadata, preferably surnames (Wokulski, Wąsowska), "
+        "never inflected forms or generic roles. Reuse exactly the same spelling across images. "
+        "The prompt must explicitly identify each depicted character and their visual features. "
+        "The title must name the depicted characters. Do not list characters merely mentioned. "
+        'Output ONLY valid JSON: {"prompt": "...", "title": "...", "source_indices": [0, 2], "characters": ["Wokulski"]}'
     )
 
     creative_seed = _random_creative_seed()
@@ -962,6 +947,9 @@ def build_image_prompt(
         f"Requested frame handling: {aspect_framing_instruction}\n\n"
         f"{creative_seed}\n"
     )
+
+    if reference_image_instruction:
+        user_content += "\nAttached reference identities (preserve these in characters metadata):\n" + reference_image_instruction + "\n"
 
     if welcome_messages:
         user_content += f"\nDocument summary:\n{chr(10).join(welcome_messages[:3])}\n"
@@ -997,7 +985,7 @@ def build_image_prompt(
         operation="image_prompt_build",
         # The structured prompt we generate is concise; 350 tokens is sufficient
         # and cuts prompt-builder latency noticeably vs the old 500-token limit.
-        max_completion_tokens=350,
+        max_completion_tokens=650,
         temperature=0.5,
     )
     try:
@@ -1013,6 +1001,8 @@ def build_image_prompt(
             "prompt": parsed["prompt"],
             "title": title,
             "source_indices": parsed.get("source_indices", []),
+            "characters": [n.strip() for n in parsed.get("characters", []) if isinstance(n, str) and n.strip()]
+            if isinstance(parsed.get("characters"), list) else [],
             "aspect": aspect,
         }
     except (json.JSONDecodeError, KeyError):

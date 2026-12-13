@@ -25,12 +25,9 @@ const TOKEN_RE = /\[(prompt|action|akcja):([^\]]+)\]/gi
  * Format: "Visible label|ref:generated-abc123.png"
  */
 function parseActionLabel(raw: string): { label: string; refFileName?: string } {
-  const refIdx = raw.indexOf('|ref:')
-  if (refIdx === -1) return { label: raw }
-  return {
-    label: raw.slice(0, refIdx).trim(),
-    refFileName: raw.slice(refIdx + 5).trim(),
-  }
+  const [label, ...metadata] = raw.split('|')
+  const reference = metadata.find(part => part.startsWith('ref:'))?.slice(4).trim()
+  return { label: label.trim(), ...(reference ? { refFileName: reference } : {}) }
 }
 
 export function parseMessageContent(content: string): ContentToken[] {

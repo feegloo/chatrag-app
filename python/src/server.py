@@ -227,6 +227,7 @@ class GenerateImageRequest(BaseModel):
     # Absolute paths to reference images the model should condition on
     # (routed through OpenAI's images.edit endpoint). Optional.
     reference_image_paths: list[str] | None = None
+    reference_image_instruction: str = ""
     conversation_language_code: str | None = None
     conversation_language_name: str | None = None
 
@@ -730,6 +731,7 @@ async def generate_image_endpoint(req: GenerateImageRequest):
             else:
                 prompt_result = build_image_prompt(
                     question=req.question,
+                    reference_image_instruction=req.reference_image_instruction,
                     context=req.context,
                     welcome_messages=req.welcome_messages,
                     rag_chunks=rag_chunks if rag_chunks else None,
@@ -738,6 +740,9 @@ async def generate_image_endpoint(req: GenerateImageRequest):
                     conversation_language_name=req.conversation_language_name,
                 )
             image_prompt = prompt_result["prompt"]
+            generation_prompt = image_prompt
+            if req.reference_image_instruction:
+                generation_prompt += "\n" + req.reference_image_instruction
             image_title = prompt_result["title"]
             source_indices = prompt_result.get("source_indices", [])
             image_size = req.size or "880x880"
@@ -745,14 +750,16 @@ async def generate_image_endpoint(req: GenerateImageRequest):
 
             # Generate and save the image
             result = generate_image(
-                prompt=image_prompt,
+                prompt=generation_prompt,
                 storage_dir=req.storage_dir,
                 size=image_size,
                 quality=req.quality,
                 reference_image_paths=reference_image_paths,
+                strict_reference_images=bool(req.reference_image_instruction),
             )
             result["image_prompt"] = image_prompt
             result["image_title"] = image_title
+            result["characters"] = prompt_result.get("characters", [])
 
             # Resolve which chunks were cited by the model
             cited_sources = [
@@ -829,6 +836,7 @@ async def generate_image_stream_endpoint(req: GenerateImageRequest):
         else:
             prompt_result = build_image_prompt(
                 question=req.question,
+                reference_image_instruction=req.reference_image_instruction,
                 context=req.context,
                 welcome_messages=req.welcome_messages,
                 rag_chunks=rag_chunks if rag_chunks else None,
@@ -837,6 +845,9 @@ async def generate_image_stream_endpoint(req: GenerateImageRequest):
                 conversation_language_name=req.conversation_language_name,
             )
         image_prompt = prompt_result["prompt"]
+        generation_prompt = image_prompt
+        if req.reference_image_instruction:
+            generation_prompt += "\n" + req.reference_image_instruction
         image_title = prompt_result["title"]
         source_indices = prompt_result.get("source_indices", [])
         image_size = req.size or "880x880"
@@ -846,11 +857,12 @@ async def generate_image_stream_endpoint(req: GenerateImageRequest):
         final: dict | None = None
         partial_count = 0
         for item in generate_image_streaming(
-            prompt=image_prompt,
+            prompt=generation_prompt,
             storage_dir=req.storage_dir,
             size=image_size,
             quality=req.quality,
             reference_image_paths=reference_image_paths,
+            strict_reference_images=bool(req.reference_image_instruction),
         ):
             if item["type"] == "partial":
                 partial_count += 1
@@ -872,6 +884,7 @@ async def generate_image_stream_endpoint(req: GenerateImageRequest):
             "file_name": final["file_name"],
             "image_prompt": image_prompt,
             "image_title": image_title,
+            "characters": prompt_result.get("characters", []),
             "rag_sources": cited_sources,
         }
 

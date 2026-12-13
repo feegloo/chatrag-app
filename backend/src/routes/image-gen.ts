@@ -10,12 +10,13 @@ import {
 } from '../repositories/conversations.js'
 import { announceImage, generateImage, generateImageStream } from '../python/image-gen.js'
 import { registerReusableImage } from '../python/reusable-image.js'
-import { insertGeneratedImage } from '../repositories/generated-images.js'
+import { insertGeneratedImage, getGeneratedImageById } from '../repositories/generated-images.js'
 import { buildChatHistory, getWelcomeMessages } from '../utils/chat-history.js'
 import { config } from '../config.js'
 import { getConversationToken } from '../utils/request.js'
 import { SHORT_ID_RE } from '../constants.js'
 import { uploadLocalFileToGcs, downloadFromGcs } from '../storage/gcs-storage.js'
+import { characterImages, referenceCharacterInstruction, referencesForQuestion, hydrateCharacterReference } from '../utils/character-images.js'
 import { resolveReferenceImagePaths } from '../utils/reference-images.js'
 import logger from '../logger.js'
 import { bindStreamLifecycle, isStreamClosed } from '../utils/stream-lifecycle.js'
@@ -43,6 +44,7 @@ type ImageGenResult = {
   file_name: string
   image_prompt: string
   image_title: string
+  characters?: string[]
   rag_sources?: Array<{
     chunk_id: string
     text: string
@@ -108,7 +110,8 @@ async function finalizeGeneratedImage(params: {
   }
 
   const imageUrl = `/api/storage/${conversationId}/${result.file_name}`
-  const title = result.image_title || 'Illustration'
+  const characters = (result.characters || []).filter(n => typeof n === 'string' && /^[\p{L}\p{N} .'-]{1,120}$/u.test(n)).slice(0, 20)
+  const title = (result.image_title || 'Illustration') + (characters.length ? ` (${characters.join(', ')})` : '')
   const citations = (result.rag_sources || []).map((s) => ({
     fileName: s.file_name,
     chunkId: s.chunk_id,
@@ -134,6 +137,7 @@ async function finalizeGeneratedImage(params: {
     content: answer,
     citations: {
       _generatedImageDescription: result.image_prompt,
+      _imageCharacters: characters,
       _imageSources: citations,
     },
   })
@@ -226,15 +230,18 @@ imageGenRouter.post('/generate-image', async (ctx) => {
   // buttons like "Generate an image inspired by: Screenshot 🎨" where the
   // original uploaded image is the intended subject. On Cloud Run the
   // file may live only in GCS on a different instance, so hydrate it.
+  const selectedReferences = referenceImageFileNames?.length ? referenceImageFileNames : referencesForQuestion(question, characterImages(data.messages))
   const canHydrateFromGcs = config.storageProvider === 'gcs' && Boolean(config.gcsBucket)
   const referenceImagePaths = await resolveReferenceImagePaths({
-    explicitFileNames: referenceImageFileNames,
+    explicitFileNames: selectedReferences,
+    allowedGeneratedFileNames: characterImages(data.messages).map(image => image.fileName),
     files: data.files,
     storageDir,
     storageRoot: config.storageRoot,
-    hydrateFromGcs: canHydrateFromGcs
-      ? (storageKey, localPath) => downloadFromGcs(storageKey, localPath).then(() => undefined)
-      : undefined,
+    hydrateFromGcs: (storageKey, localPath) => hydrateCharacterReference({
+      storageKey, localPath, images: characterImages(data.messages), storageRoot: config.storageRoot,
+      getImage: getGeneratedImageById, download: canHydrateFromGcs ? downloadFromGcs : undefined,
+    }),
     onHydrateError: (storageKey, err) =>
       logger.warn({ err, storageKey }, 'failed to hydrate reference image from GCS'),
   })
@@ -248,6 +255,7 @@ imageGenRouter.post('/generate-image', async (ctx) => {
     chatHistory: chatHistory.slice(-6),
     quality: 'low',
     referenceImagePaths,
+    referenceImageInstruction: referenceCharacterInstruction(selectedReferences, characterImages(data.messages)),
     conversationLanguageCode: conversationLanguage.code || undefined,
     conversationLanguageName: conversationLanguage.nativeName || undefined,
   })
@@ -366,15 +374,18 @@ imageGenRouter.post('/generate-image-stream', async (ctx) => {
     : getWelcomeMessages(data.messages)
   const chatHistory = buildChatHistory(data.messages).slice(-6)
   const storageDir = path.join(config.storageRoot, data.conversation.storage_namespace)
+  const selectedReferences = referenceImageFileNames?.length ? referenceImageFileNames : referencesForQuestion(question, characterImages(data.messages))
   const canHydrateFromGcs = config.storageProvider === 'gcs' && Boolean(config.gcsBucket)
   const referenceImagePaths = await resolveReferenceImagePaths({
-    explicitFileNames: referenceImageFileNames,
+    explicitFileNames: selectedReferences,
+    allowedGeneratedFileNames: characterImages(data.messages).map(image => image.fileName),
     files: data.files,
     storageDir,
     storageRoot: config.storageRoot,
-    hydrateFromGcs: canHydrateFromGcs
-      ? (storageKey, localPath) => downloadFromGcs(storageKey, localPath).then(() => undefined)
-      : undefined,
+    hydrateFromGcs: (storageKey, localPath) => hydrateCharacterReference({
+      storageKey, localPath, images: characterImages(data.messages), storageRoot: config.storageRoot,
+      getImage: getGeneratedImageById, download: canHydrateFromGcs ? downloadFromGcs : undefined,
+    }),
     onHydrateError: (storageKey, err) =>
       logger.warn({ err, storageKey }, 'failed to hydrate reference image from GCS'),
   })
@@ -465,6 +476,7 @@ imageGenRouter.post('/generate-image-stream', async (ctx) => {
       chatHistory,
       quality: 'low',
       referenceImagePaths,
+    referenceImageInstruction: referenceCharacterInstruction(selectedReferences, characterImages(data.messages)),
       conversationLanguageCode: conversationLanguage.code || undefined,
       conversationLanguageName: conversationLanguage.nativeName || undefined,
       signal: upstreamAbort.signal,

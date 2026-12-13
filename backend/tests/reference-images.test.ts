@@ -65,7 +65,11 @@ describe('resolveReferenceImagePaths', () => {
 
   it('returns explicit file names joined to the storage dir, ignoring uploads', async () => {
     const storageDir = path.join(tmpRoot, 'conv1')
+    await fs.mkdir(storageDir, { recursive: true })
+    await fs.writeFile(path.join(storageDir, 'foo.png'), 'bytes')
+    await fs.writeFile(path.join(storageDir, 'bar.jpg'), 'bytes')
     const paths = await resolveReferenceImagePaths({
+      allowedGeneratedFileNames: ['foo.png', 'bar.jpg'],
       explicitFileNames: ['foo.png', 'bar.jpg'],
       files: [makeFile({ original_name: 'baz.png' })],
       storageDir,

@@ -55,13 +55,31 @@ export async function resolveReferenceImagePaths(options: {
   storageDir: string
   storageRoot: string
   hydrateFromGcs?: (storageKey: string, localPath: string) => Promise<void>
+  allowedGeneratedFileNames?: string[]
   onHydrateError?: (storageKey: string, err: unknown) => void
 }): Promise<string[]> {
   const { explicitFileNames, files, storageDir, storageRoot, hydrateFromGcs, onHydrateError } =
     options
 
   if (explicitFileNames?.length) {
-    return explicitFileNames.map((name) => path.join(storageDir, name))
+    const allowed = new Set([...(options.allowedGeneratedFileNames || []), ...files.filter(f => REFERENCE_IMAGE_EXTENSIONS.has(path.extname(f.stored_name).toLowerCase())).map(f => f.stored_name)])
+    const resolved: string[] = []
+    for (const name of [...new Set(explicitFileNames)]) {
+      if (!allowed.has(name) || path.basename(name) !== name || name.includes('..')) {
+        throw new Error('Unknown reference image in this conversation')
+      }
+      const localPath = path.join(storageDir, name)
+      try {
+        await fs.access(localPath)
+      } catch {
+        if (!hydrateFromGcs) throw new Error('Reference image is unavailable')
+        const key = `${path.basename(storageDir)}/${name}`
+        // Missing references must fail, never silently generate a different face.
+        await hydrateFromGcs(key, localPath)
+      }
+      resolved.push(localPath)
+    }
+    return resolved
   }
 
   const candidates = pickAutoReferenceFiles(files)

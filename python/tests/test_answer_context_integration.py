@@ -6,7 +6,7 @@ from PIL import Image
 from shared import rag
 
 
-def test_wiki_long_history_and_three_images_are_delivered_to_llm(monkeypatch, tmp_path):
+def test_wiki_history_preserved_but_recent_images_are_not_attached(monkeypatch, tmp_path):
     monkeypatch.setenv('LLM_PROVIDER', 'openai')
     monkeypatch.setenv('OPENAI_CHAT_MODEL', 'gpt-6.2-sol')
     paths = []
@@ -38,4 +38,4 @@ def test_wiki_long_history_and_three_images_are_delivered_to_llm(monkeypatch, tm
     messages = captured['messages']
     text = '\n'.join(m.content for m in messages if isinstance(m.content, str))
     assert wiki in text and 'EPISODE-END-CONTROL' in text
-    assert len([b for b in messages[-1].content if b['type'] == 'image_url']) == 3
+    assert not any(isinstance(m.content, list) and any(b.get('type') == 'image_url' for b in m.content) for m in messages)

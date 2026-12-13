@@ -20,6 +20,8 @@ export function buildChatHistory(
       if (imageDesc) {
         content += `\n[Image description: ${imageDesc}]`
       }
+      const characters = msg.citations_json?._imageCharacters
+      if (Array.isArray(characters) && characters.length) content += `\n[Image characters: ${JSON.stringify(characters)}]`
       return {
         role: msg.role,
         content,

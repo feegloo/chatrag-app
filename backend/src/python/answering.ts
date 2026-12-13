@@ -49,7 +49,6 @@ export async function answerQuestion(options: {
       chat_history: options.chatHistory || null,
       welcome_messages: options.welcomeMessages || [],
       image_file_paths: options.imageFilePaths || null,
-      conversation_image_paths: options.conversationImagePaths || null,
       file_metadata: options.fileMetadata || null,
       storage_dir: options.storageDir || null,
       previous_suggested_questions: options.previousSuggestedQuestions || null,

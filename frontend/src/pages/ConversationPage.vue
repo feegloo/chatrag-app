@@ -1088,7 +1088,7 @@ function submitQuestion() {
 
 function handleSelectImageVariant(label: string, refFileName: string) {
   question.value = label
-  pendingRefImageFileNames.value = [refFileName]
+  pendingRefImageFileNames.value = refFileName.split(',').map(name => name.trim()).filter(Boolean)
   submitQuestion()
 }
 
