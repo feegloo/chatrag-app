@@ -14,3 +14,10 @@ export function buildConversationShareUrl(origin: string, conversationId: string
   if (isPublic && token) url.searchParams.set('t', token)
   return url.href
 }
+
+
+/** A participant role is granted only after the backend validates a public link token. */
+export function canEditConversationMessages(status: { role: string; isPublic?: boolean }): boolean {
+  return status.role === 'owner' || status.role === 'editor' ||
+    (status.role === 'participant' && status.isPublic === true)
+}

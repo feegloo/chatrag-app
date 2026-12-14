@@ -113,12 +113,39 @@ describe('message editing', () => {
       expect((await request(app).get(url()).set('x-conversation-token', token)).body.messages[0].content).toBe(content)
     }
   })
-  it('rejects viewers, invalid credentials and public share tokens', async () => {
+  it('rejects viewers and invalid credentials', async () => {
     state.isPublic = true
-    for (const headers of [{}, { 'x-conversation-token': 'wrong' }, { 'x-conversation-share-token': 'owner-secret' }]) {
+    for (const headers of [{}, { 'x-conversation-token': 'wrong' }, { 'x-conversation-share-token': 'wrong-secret' }, { 'x-conversation-share-token': 'editor-secret' }]) {
       const result = await request(app).patch(editUrl()).set(headers).send({ content: 'Unauthorized', originalContent: 'Document introduction' })
       expect(result.status).toBe(403)
     }
+    expect(state.messages[0].content).toBe('Document introduction')
+  })
+  it('lets a valid URL token edit user and assistant messages without IndexedDB credentials', async () => {
+    state.isPublic = true
+    for (const message of state.messages) {
+      const originalContent = String(message.content)
+      const content = originalContent + ' - edited through public link'
+      const result = await request(app).patch(url() + '/messages/' + message.id)
+        .set('x-conversation-share-token', 'owner-secret').send({ content, originalContent })
+      expect(result.status).toBe(200)
+      expect(result.body).toEqual({ id: message.id, content })
+    }
+    expect(state.messages).toHaveLength(3)
+    expect((await request(app).patch(url() + '/visibility').set('x-conversation-share-token', 'owner-secret')
+      .send({ isPublic: false })).status).toBe(403)
+  })
+  it('revokes URL-token editing when private and retains conflict and message-boundary checks', async () => {
+    const edit = (content = 'Changed', originalContent = 'Document introduction') => request(app).patch(editUrl())
+      .set('x-conversation-share-token', 'owner-secret').send({ content, originalContent })
+    expect((await edit()).status).toBe(403)
+    state.isPublic = true
+    expect((await edit('Changed', 'Outdated content')).status).toBe(409)
+    state.messages[0].conversation_id = 'anotherconversation'
+    expect((await edit()).status).toBe(404)
+    state.messages[0].conversation_id = state.id
+    state.isPublic = false
+    expect((await edit()).status).toBe(403)
     expect(state.messages[0].content).toBe('Document introduction')
   })
   it('does not edit a message from another conversation', async () => {

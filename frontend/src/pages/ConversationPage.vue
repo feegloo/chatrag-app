@@ -140,7 +140,7 @@
             :search-highlighted="isSearchHit(msg, index)"
             :search-term="searchTermFromRoute"
             :is-owner="status.role === 'owner' || status.role === 'editor'"
-            :can-edit="(status.role === 'owner' || status.role === 'editor') && status.status === 'ready' && originalMessages.size === 0 && !isTranslating"
+            :can-edit="canEditConversationMessages(status) && status.status === 'ready' && originalMessages.size === 0 && !isTranslating"
             @message-edited="onMessageEdited"
             @select-question="
               (q: string) => {
@@ -274,6 +274,7 @@ import UploadingDots from '../components/UploadingDots.vue'
 import { useTextSelectionSpeech } from '../composables/useTextSelectionSpeech'
 import { useAutoRead } from '../composables/useAutoRead'
 import { useSSE } from '../composables/useGlobalSSE'
+import { canEditConversationMessages } from '../utils/conversationShare'
 import { IMAGE_GEN_REGEX } from '../utils/markdown'
 import { homeT, homeLang } from '../i18n/homeLocale'
 import { getStoredConversationLanguage } from '../utils/conversationLanguage'

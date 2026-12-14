@@ -842,9 +842,9 @@ const editMessageSchema = z.object({
 conversationsRouter.patch('/conversations/:conversationId/messages/:messageId', async (ctx) => {
   const { conversationId, messageId } = ctx.params
   const role = await resolveConversationRole(conversationId, getConversationToken(ctx), ctx.get('x-conversation-share-token'))
-  if (role !== 'owner' && role !== 'editor') {
+  if (role !== 'owner' && role !== 'editor' && role !== 'participant') {
     ctx.status = 403
-    ctx.body = { error: 'Only owner or editor can edit messages' }
+    ctx.body = { error: 'A valid conversation edit credential is required' }
     return
   }
   if (!SHORT_ID_RE.test(messageId)) {
