@@ -1,0 +1,73 @@
+name: Deploy message editing through conversation token links
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/message-token-edit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      REGION: europe-west1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate editing permissions, token transport and application builds
+        run: |
+          npm --prefix backend ci --no-audit --no-fund
+          npm --prefix backend run lint
+          npm --prefix backend test
+          npm --prefix backend run build
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run lint
+          npm --prefix frontend run check
+          npm --prefix frontend test
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: docker/setup-buildx-action@v3
+      - name: Patch the existing application image
+        run: |
+          gcloud auth configure-docker gcr.io --quiet
+          base=$(gcloud run services describe chatrag --project="$PROJECT_ID" --region="$REGION" --format='value(spec.template.spec.containers[0].image)')
+          test -n "$base"
+          digest=$(gcloud container images describe "$base" --project="$PROJECT_ID" --format='value(image_summary.digest)')
+          test -n "$digest"
+          base="${base%@*}"
+          base="${base%:*}@$digest"
+          patch="$RUNNER_TEMP/token-edit-patch"
+          mkdir -p "$patch/backend"
+          cp -R backend/dist "$patch/backend/"
+          cat > "$RUNNER_TEMP/Dockerfile.token-edit" <<'DOCKER'
+          ARG BASE_IMAGE
+          FROM ${BASE_IMAGE}
+          COPY backend/dist /app/backend/dist
+          DOCKER
+          docker buildx build --platform linux/amd64 --file "$RUNNER_TEMP/Dockerfile.token-edit" --build-arg "BASE_IMAGE=$base" --tag "gcr.io/$PROJECT_ID/chatrag-token-edit:$GITHUB_SHA" --push "$patch"
+      - name: Deploy backend while retaining current runtime configuration
+        run: |
+          revision=$(gcloud run services update chatrag --project="$PROJECT_ID" --region="$REGION" --image="gcr.io/$PROJECT_ID/chatrag-token-edit:$GITHUB_SHA" --quiet --format='value(status.latestReadyRevisionName)')
+          test -n "$revision"
+          gcloud run services update-traffic chatrag --project="$PROJECT_ID" --region="$REGION" --to-revisions="$revision=100" --quiet
+      - name: Build and publish the frontend
+        env:
+          VITE_BACKEND_LIFECYCLE: 'true'
+          VITE_LIFECYCLE_BASE_URL: /api
+          VITE_API_BASE_URL: https://chatrag-533524623308.europe-west1.run.app/api
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
+          VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
+        run: |
+          npm --prefix frontend run build
+          npx --yes firebase-tools@15.38.1 deploy --only hosting --project "$PROJECT_ID" --non-interactive
