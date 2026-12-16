@@ -15,7 +15,7 @@ export type GeneratedImageRecord = {
 
 /**
  * Persist a record for a freshly generated image. Returns the newly
- * allocated UUID so callers can feed it to the Chroma registration.
+ * allocated UUID so callers can feed it to the PostgreSQL registration.
  */
 export async function insertGeneratedImage(params: {
   conversationId: string

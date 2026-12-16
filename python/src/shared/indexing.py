@@ -687,7 +687,7 @@ def _index_documents_inline(
                 logger.info(f"☁️ Cloud mode: streaming {p.name} with hybrid OCR")
 
                 # Pre-compute chapter map so each page's chunks get enriched
-                # metadata before their incremental upsert to Chroma.
+                # metadata before their incremental upsert to PostgreSQL.
                 _chapters = detect_chapters(file_path)
                 _page_to_chapter_nr: dict[int, int] = (
                     build_page_to_chapter_map(_chapters) if _chapters else {}
@@ -716,7 +716,7 @@ def _index_documents_inline(
                     )
                     if outcome.source == "failed" or not outcome.text.strip():
                         return
-                    # Chunk this page and upsert to Chroma immediately so
+                    # Chunk this page and upsert to PostgreSQL immediately so
                     # answers can reference it before indexing finishes.
                     page_chunks = split_into_chunks(
                         p.name, outcome.text, page_num=outcome.page_nr
@@ -832,8 +832,8 @@ def _index_documents_inline(
 
     # ── Content moderation: block sexual content before bulk upsert ──────────
     # Runs after text extraction so we have content to check.  In cloud streaming
-    # mode some chunks may already be in Chroma (upserted per-page).
-    # SexualContentError deletes the entire Chroma collection so no searchable
+    # mode some chunks may already be in PostgreSQL (upserted per-page).
+    # SexualContentError deletes the entire PostgreSQL collection so no searchable
     # data is left behind, then propagates up so the caller marks the
     # conversation as failed and the user sees the error message.
     try:
@@ -868,7 +868,7 @@ def _index_documents_inline(
     # Aggregate chunks, images, text across all files
     all_chunks: list[Chunk] = []
     # Chunks that were already upserted per-page during streaming. Kept
-    # separately so the final batch upsert does not re-add them (Chroma would
+    # separately so the final batch upsert does not re-add them (PostgreSQL would
     # reject duplicate IDs), but they still count toward total chunk_count
     # and appear in chapter reporting.
     streaming_chunks: list[Chunk] = []

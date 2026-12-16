@@ -37,11 +37,9 @@ spec:
               value: "8080"
             - name: DATABASE_URL
               value: "REPLACE_WITH_CLOUD_SQL_URL"
-            # Chroma runs in-process (local PersistentClient) for lowest latency
-            - name: CHROMA_MODE
-              value: local
-            - name: ANONYMIZED_TELEMETRY
-              value: "False"
+            # Vector search shares the persistent Cloud SQL database
+            - name: VECTOR_BACKEND
+              value: postgres
             - name: OPENAI_API_KEY
               value: "REPLACE_WITH_OPENAI_KEY"
             - name: REPLICATE_API_TOKEN

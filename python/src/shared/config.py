@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from pathlib import Path
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -22,13 +21,8 @@ class Settings:
     openai_chat_model: str
     openai_embedding_model: str
     openai_image_model: str
-    chroma_mode: str
-    chroma_http_host: str
-    chroma_persist_dir: str
+    vector_backend: str
     openai_reasoning_effort: str
-    chroma_api_key: str
-    chroma_tenant: str
-    chroma_database: str
     # Database for telemetry
     database_url: str
     # LLM provider: 'openai' (default) or 'ollama' (fully offline, no API key needed)
@@ -55,12 +49,7 @@ def get_settings() -> Settings:
         openai_image_model=os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2.6-sunburst"),
         openai_embedding_model=os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-large"),
         openai_reasoning_effort=os.getenv("OPENAI_REASONING_EFFORT", "low"),
-        chroma_mode=os.getenv("CHROMA_MODE", "local"),
-        chroma_http_host=os.getenv("CHROMA_HTTP_HOST", "http://localhost:8000"),
-        chroma_persist_dir=str(Path(os.getenv("CHROMA_PERSIST_DIR", "../data/chroma")).resolve()),
-        chroma_api_key=os.getenv("CHROMA_API_KEY", ""),
-        chroma_tenant=os.getenv("CHROMA_TENANT", ""),
-        chroma_database=os.getenv("CHROMA_DATABASE", ""),
+        vector_backend="postgres",
         database_url=os.getenv("DATABASE_URL", "postgres://chatrag:chatrag@localhost:5432/chatrag"),
         llm_provider=os.getenv("LLM_PROVIDER", "openai").strip().lower(),
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/"),

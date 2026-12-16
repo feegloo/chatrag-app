@@ -13,7 +13,7 @@ export type ReusableImageMatch = {
 }
 
 /**
- * POST the image description/embedding into the Python-side Chroma
+ * POST the image description/embedding into the Python-side PostgreSQL
  * collection that backs cross-conversation reuse. Failures are soft — the
  * caller should keep going; the image is still persisted in Postgres and
  * only the "findable by future chats" side effect is lost.

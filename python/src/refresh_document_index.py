@@ -192,7 +192,7 @@ def main():
     from google.cloud import storage
 
     settings = get_settings()
-    if settings.chroma_mode != "postgres" or settings.llm_provider != "openai":
+    if settings.vector_backend != "postgres" or settings.llm_provider != "openai":
         raise ValueError("Refresh requires the production PostgreSQL/OpenAI index")
     bucket = storage.Client().bucket(os.environ["GCS_BUCKET"])
     marker = bucket.blob(f"indexing-artifacts/{CONVERSATION_ID}/embedding-large-refresh-v1.json")

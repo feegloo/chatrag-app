@@ -21,7 +21,7 @@ All Python source lives under `src/` (shared modules under `src/shared/`).
 | `extractors.py` | PDF / DOCX / XLSX / TXT / image extraction |
 | `chunkers.py` | Paragraph- and heading-aware chunking with overlap |
 | `chapters.py` | Chapter detection + page → chapter map |
-| `vector_store.py` | Chroma upsert + query, per-conversation collection |
+| `vector_store.py` | PostgreSQL/pgvector upsert + query, per-conversation collection |
 | `rag.py` | Answer pipeline (retrieval, prompt build, LLM, citations) |
 | `describe.py` | Welcome-message generation per uploaded file |
 | `suggested_questions.py` | Click-to-ask prompts after a file is indexed |
@@ -36,10 +36,10 @@ All Python source lives under `src/` (shared modules under `src/shared/`).
 | `url_fetch.py` | Allowlisted URL fetcher |
 | `prompt_history.py` | Stores last N prompt renderings for debugging |
 
-## Chroma
+## PostgreSQL vectors
 
 One collection per conversation. `shared.vector_store` handles create / open / upsert / query with per-chunk metadata (page, chapter, file name, section).  
-Modes: `CHROMA_MODE=local` (persistent on disk) or `CHROMA_MODE=http`.
+The only backend is PostgreSQL/pgvector, configured with `DATABASE_URL`. Install `backend/sql/018-rag-vectors.sql` once. Existing per-collection embedding models are preserved.
 
 ## Run locally
 

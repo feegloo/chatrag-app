@@ -1,15 +1,9 @@
 from __future__ import annotations
 
 import logging
-import os
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import TYPE_CHECKING
-
-# Disable chromadb's posthog telemetry before importing —
-# avoids "capture() takes 1 positional argument but 3 were given" errors
-# caused by posthog API incompatibility.
-os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 
 import sentry_sdk
 from openai import OpenAI
@@ -22,7 +16,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Module-level caches — avoids re-creating expensive clients each call
-_chroma_client = None
+_vector_client = None
 _openai_client = None
 
 EMBED_BATCH_SIZE = 2048  # OpenAI API max items per request
@@ -35,14 +29,14 @@ VECTOR_WRITE_BATCH_SIZE = 128
 
 # ---------------------------------------------------------------------------
 # Feature flag — set to True to enable hybrid L2 + cosine re-ranking.
-# False  → original L2-only path (fast, no extra Chroma round-trip overhead).
+# False  → original L2-only path (fast, no extra PostgreSQL round-trip overhead).
 # True   → hybrid path: fetches more candidates, re-ranks by combined score.
 # ---------------------------------------------------------------------------
 HYBRID_RETRIEVAL_ENABLED: bool = False
 
 # Hybrid retrieval weights — L2 similarity and cosine similarity are combined
 # into a single ranking score.  Both sit in [0, 1] after normalisation, so the
-# weights are directly comparable.  L2 is the primary signal (Chroma's native
+# weights are directly comparable.  L2 is the primary signal (PostgreSQL's native
 # distance); cosine adds a rotationally-invariant secondary signal that catches
 # cases where two embeddings have slightly different norms but point in nearly
 # the same direction.  For perfectly unit-normalised vectors (as returned by
@@ -57,44 +51,16 @@ HYBRID_FETCH_MULTIPLIER = 3
 
 
 def get_client():
-    global _chroma_client
-    if _chroma_client is not None:
-        return _chroma_client
+    global _vector_client
+    if _vector_client is not None:
+        return _vector_client
 
     settings = get_settings()
 
-    if settings.chroma_mode == "postgres":
-        from .postgres_vectors import PostgresVectorClient
+    from .postgres_vectors import PostgresVectorClient
 
-        _chroma_client = PostgresVectorClient(settings.database_url)
-        return _chroma_client
-
-    # Optional local/cloud Chroma support must not load its embedded database,
-    # ONNX runtime and telemetry stack in the PostgreSQL production runtime.
-    import chromadb
-    from chromadb.config import Settings as ChromaSettings
-
-    no_telemetry = ChromaSettings(anonymized_telemetry=False)
-    if settings.chroma_mode == "cloud":
-        _chroma_client = chromadb.CloudClient(
-            api_key=settings.chroma_api_key,
-            tenant=settings.chroma_tenant,
-            database=settings.chroma_database,
-            settings=no_telemetry,
-        )
-    elif settings.chroma_mode == "http":
-        _chroma_client = chromadb.HttpClient(
-            host=settings.chroma_http_host.replace("http://", "")
-            .replace("https://", "")
-            .split(":")[0],
-            port=int(settings.chroma_http_host.rsplit(":", 1)[-1]),
-            settings=no_telemetry,
-        )
-    else:
-        _chroma_client = chromadb.PersistentClient(
-            path=settings.chroma_persist_dir, settings=no_telemetry
-        )
-    return _chroma_client
+    _vector_client = PostgresVectorClient(settings.database_url)
+    return _vector_client
 
 
 def _get_openai_client() -> OpenAI:
@@ -239,18 +205,18 @@ def collection_embedding_model(collection) -> str:
 
 
 def delete_collection(collection_name: str) -> None:
-    """Delete a Chroma collection and all its chunks.
+    """Delete a PostgreSQL collection and all its chunks.
 
     No-op if the collection does not exist.  Used by the moderation layer
     to remove already-upserted chunks when a file is rejected after streaming
-    indexing has already written pages to Chroma.
+    indexing has already written pages to PostgreSQL.
     """
     client = get_client()
     try:
         client.delete_collection(name=collection_name)
-        logger.info("🗑️ Deleted Chroma collection: %s", collection_name)
+        logger.info("🗑️ Deleted PostgreSQL collection: %s", collection_name)
     except Exception as exc:
-        # Chroma raises ValueError when the collection doesn't exist; other
+        # PostgreSQL raises ValueError when the collection doesn't exist; other
         # exceptions indicate genuine connection/permission issues — log them
         # so they're not silently swallowed.
         logger.debug("delete_collection(%s) had no effect: %s", collection_name, exc)
@@ -341,7 +307,7 @@ def query_chunks(
     if collection.count() == 0:
         logger.warning(
             f"⚠️ Collection {collection_name} is empty — "
-            f"Chroma data may have been lost (ephemeral storage)"
+            f"PostgreSQL data may have been lost (ephemeral storage)"
         )
         return []
 
@@ -410,7 +376,7 @@ def _query_chunks_hybrid(
     """Hybrid L2 + cosine re-ranking retrieval path.
 
     Steps:
-    1. Fetch ``top_k * HYBRID_FETCH_MULTIPLIER`` candidates via Chroma's native
+    1. Fetch ``top_k * HYBRID_FETCH_MULTIPLIER`` candidates via PostgreSQL's native
        L2 HNSW index, requesting stored embeddings for cosine computation.
     2. Filter candidates whose raw L2 distance exceeds ``max_distance``.
     3. Score each survivor: ``hybrid = L2_WEIGHT * l2_sim + COSINE_WEIGHT * cosine``

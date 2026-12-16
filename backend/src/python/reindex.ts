@@ -6,7 +6,7 @@ import { query } from '../db.js'
 import type { UploadedFileRecord } from '../types.js'
 
 /**
- * Check if a Chroma collection has data. If empty (e.g. after Cloud Run container restart),
+ * Check if a PostgreSQL collection has data. If empty (e.g. after Cloud Run container restart),
  * re-index from the files still on disk (or download from GCS first).
  * Returns true if reindexing was triggered, false if collection was already populated.
  */

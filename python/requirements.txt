@@ -1,6 +1,4 @@
 langdetect==1.0.9
-# chromadb pinned — known upgrade issues; also pins fastapi==0.115.9
-chromadb==1.0.7
 chonkie>=1.6.0
 docx2txt==0.8
 python-pptx>=1.0.0
@@ -14,7 +12,7 @@ pypdf==6.10.2
 pymupdf>=1.25.0
 Pillow>=10.0.0
 python-dotenv==1.2.2
-fastapi>=0.115.0
+fastapi==0.115.9
 google-cloud-vision>=3.13.0
 google-cloud-pubsub>=2.23.0
 google-cloud-storage>=2.18.0

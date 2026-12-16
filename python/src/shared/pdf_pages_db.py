@@ -1,7 +1,7 @@
 """Persistence helpers for the `pdf_pages` table.
 
 This table stores per-page extraction/OCR results for indexed PDFs so that:
-  • incremental Chroma upserts during indexing survive container restarts,
+  • incremental PostgreSQL upserts during indexing survive container restarts,
   • the welcome message can be regenerated from the full book text once all
     pages have been parsed, and
   • expensive OCR calls (OpenAI Vision) are never repeated for pages we have

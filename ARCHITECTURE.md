@@ -5,7 +5,7 @@
 - **Frontend** — Vue 3 + TypeScript
 - **Backend** — Node.js + Koa + TypeScript
 - **Python engine** — LangChain + FastAPI
-- **Vector DB** — Chroma
+- **Vector DB** — PostgreSQL/pgvector
 - **Metadata DB** — PostgreSQL
 
 ## High-level diagram
@@ -48,7 +48,7 @@
                            ▼
                 ┌───────────────────────┐
                 │      Vector DB        │
-                │        Chroma         │
+                │        PostgreSQL/pgvector         │
                 │                       │
                 │ - embeddings          │
                 │ - chunk metadata      │
@@ -79,7 +79,7 @@ Python indexer
   - extract text
   - split into chunks
   - generate embeddings
-  - save vectors to Chroma
+  - save vectors to PostgreSQL/pgvector
   - generate suggested questions
   │
   ▼
@@ -152,7 +152,7 @@ Store new files
 Python re-indexes only new files
   │
   ▼
-Chroma collection grows
+PostgreSQL/pgvector collection grows
   │
   ▼
 Future questions search across larger context
@@ -172,7 +172,7 @@ Backend calls Python answerer
   ▼
 Python
   - embed question
-  - query Chroma
+  - query PostgreSQL/pgvector
   - build context
   - call LLM
   - return answer + citations
@@ -205,7 +205,7 @@ Frontend renders answer
 /storage/<conversationId>/<uuid>_original_file_name.pdf
 ```
 
-### Chroma metadata
+### PostgreSQL/pgvector metadata
 ```text
 conversation_id
 file_name

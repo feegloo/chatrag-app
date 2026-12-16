@@ -61,7 +61,7 @@ from langchain_core.runnables import RunnableLambda
 from shared import rag
 from shared.config import get_settings
 
-result['configured_vector_backend'] = get_settings().chroma_mode
+result['configured_vector_backend'] = get_settings().vector_backend
 captured = {}
 def model(prompt):
     captured['text'] = '\n'.join(str(m.content) for m in prompt.to_messages())

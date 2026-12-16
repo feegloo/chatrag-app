@@ -1,3 +1,4 @@
+# Rebuild and validate PostgreSQL-only runtimes after retiring Chroma.
 name: Build and verify lean API and isolated indexer
 on:
   push:

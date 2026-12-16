@@ -65,7 +65,7 @@ class RuntimeProfileTests(unittest.TestCase):
         env = os.environ | {
             'PYTHONPATH': str(Path(source) / 'src'),
             'CHATRAG_RUNTIME_ROLE': 'api',
-            'CHROMA_MODE': 'postgres',
+            'VECTOR_BACKEND': 'postgres',
             'OPENAI_API_KEY': 'offline-test',
             'DATABASE_URL': 'postgresql://offline:offline@127.0.0.1:1/offline',
             'OTEL_ENABLED': 'false',

@@ -40,10 +40,4 @@ def configure_safe_logging(level: int = logging.INFO) -> None:
     root.addHandler(handler)
     root.setLevel(level)
 
-    # Chroma can emit noisy posthog telemetry errors in some dependency mixes.
-    # This logger is non-critical for app behavior; keep it quiet in runtime logs.
-    chroma_telemetry_logger = logging.getLogger("chromadb.telemetry.product.posthog")
-    chroma_telemetry_logger.setLevel(logging.CRITICAL)
-    chroma_telemetry_logger.propagate = False
-
     root._chatrag_safe_logging_configured = True

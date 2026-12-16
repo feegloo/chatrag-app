@@ -11,7 +11,7 @@ Retrieval strategy
 ------------------
 The welcome message is itself a high-quality query: it already names the
 dominant entities and stakes of the upload. We therefore embed it and run a
-top-K Chroma search against the just-indexed conversation collection. For
+top-K PostgreSQL search against the just-indexed conversation collection. For
 each match we expand to its full page (so structure and relationships
 survive) and to the dominant chapter, all packed into a generous token
 budget (default ~300k tokens). The wiki LLM then has both the high-level
@@ -148,7 +148,7 @@ def _build_raw_material(
     """Retrieve material relevant to the welcome message.
 
     Pipeline:
-      1. ``query_chunks`` with the welcome message as the query — Chroma
+      1. ``query_chunks`` with the welcome message as the query — PostgreSQL
          surfaces chunks closest to the document's high-level framing.
       2. Expand to full pages via ``_extract_matched_pages`` (preserves
          structure that 1600-char chunking destroys).
@@ -160,7 +160,7 @@ def _build_raw_material(
       5. Hard-cap combined material at ``char_budget``.
 
     Returns ``(material, chunk_count)`` where ``chunk_count`` is the number
-    of Chroma matches that contributed (used for logging + skip decisions).
+    of PostgreSQL matches that contributed (used for logging + skip decisions).
     """
     # Local imports avoid pulling rag.py / vector_store at module import time,
     # keeping wiki.py importable in lightweight contexts (tests, tooling).
@@ -223,7 +223,7 @@ def _build_raw_material(
         sections.append("== DOMINANT CHAPTER CONTEXT ==\n" + chapter_ctx)
 
     # 4. Pairwise cosine correlation between retrieved chunks.
-    #    Fetches stored embeddings from Chroma; failures are silently skipped.
+    #    Fetches stored embeddings from PostgreSQL; failures are silently skipped.
     valid_ids = [cid for cid, lbl in zip(chunk_ids, chunk_labels, strict=False) if cid]
     valid_labels = [lbl for cid, lbl in zip(chunk_ids, chunk_labels, strict=False) if cid]
     if len(valid_ids) >= 2:
@@ -348,7 +348,7 @@ def build_conversation_wiki(
     Parameters
     ----------
     conversation_id, collection_name
-        Used for Chroma retrieval and telemetry.
+        Used for PostgreSQL retrieval and telemetry.
     conversation_title
         Used in the H1 heading.
     welcome_message

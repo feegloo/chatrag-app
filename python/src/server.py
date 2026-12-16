@@ -1,6 +1,6 @@
 """Persistent FastAPI server for the RAG pipeline.
 
-Keeps heavy imports (langchain, chromadb, openai) loaded in memory
+Keeps heavy imports (langchain, openai) loaded in memory
 so answering questions doesn't pay the ~20s import cost each time.
 """
 

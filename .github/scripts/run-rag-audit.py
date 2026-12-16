@@ -15,7 +15,7 @@ def gc(*arguments):
 service = gc('run','services','describe','chatrag')
 active = next(t['revisionName'] for t in service['status']['traffic'] if t.get('percent') == 100)
 revision = gc('run','revisions','describe',active)
-safe_names = {'CHROMA_MODE','WORKER_MODE','OPENAI_CHAT_MODEL','OPENAI_EMBEDDING_MODEL'}
+safe_names = {'VECTOR_BACKEND','WORKER_MODE','OPENAI_CHAT_MODEL','OPENAI_EMBEDDING_MODEL'}
 print('PRODUCTION_RUNTIME='+json.dumps({'revision':active,'limits':revision['spec']['containers'][0]['resources']['limits'],'settings':{e['name']:e.get('value') for e in revision['spec']['containers'][0].get('env',[]) if e['name'] in safe_names}}))
 job = gc('run','jobs','describe','chatrag-index-on-demand')
 name = 'chatrag-rag-audit-'+os.environ['GITHUB_RUN_ID']

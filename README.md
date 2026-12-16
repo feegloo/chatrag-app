@@ -5,7 +5,7 @@ Hybrid RAG app: upload files, chat with them, share links.
 - **Frontend** — Vue 3 + TypeScript
 - **Backend** — Node.js + Koa + TypeScript
 - **Python engine** — FastAPI server + LangChain (indexing & answering)
-- **Vector store** — Chroma
+- **Vector store** - PostgreSQL/pgvector
 - **Metadata DB** — PostgreSQL
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for flow diagrams.
@@ -49,12 +49,12 @@ If you have Docker:
 docker compose up -d
 ```
 
-This starts PostgreSQL and Chroma.
+This starts PostgreSQL with pgvector, plus the development tracing and Pub/Sub services.
 
 If you do not have Docker:
-- run PostgreSQL yourself
-- set `CHROMA_MODE=local`
-- Python will use local persistent Chroma in `./data/chroma`
+- run PostgreSQL with the pgvector extension yourself
+- configure `DATABASE_URL` for both Node and Python
+- apply `backend/sql/018-rag-vectors.sql` after the main schema
 
 ### 3. Configure environment
 
@@ -127,7 +127,6 @@ curl -sS http://localhost:8085/v1/projects/chatrag-local/subscriptions
 
 - Frontend: `http://localhost:5173`
 - Backend: `http://localhost:3000`
-- Chroma HTTP: `http://localhost:8000`
 - PostgreSQL: `localhost:5432`
 
 ## Production deployment
@@ -138,7 +137,7 @@ Recommended simple route:
 - backend on **Cloud Run**
 - PostgreSQL on **Cloud SQL**
 - file storage on local persistent volume for MVP, later **Cloud Storage**
-- optional Chroma on VM / container / private service
+- pgvector in the existing Cloud SQL database; no separate vector service
 
 Cloud Run supports mapping a custom domain to a service after verifying the domain.
 

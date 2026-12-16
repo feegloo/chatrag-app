@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16
+    image: pgvector/pgvector:pg16
     container_name: chatrag-postgres
     environment:
       POSTGRES_USER: chatrag
@@ -10,16 +10,6 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-
-  chroma:
-    image: chromadb/chroma:1.0.7
-    container_name: chatrag-chroma
-    ports:
-      - "8000:8000"
-    volumes:
-      - chroma_data:/chroma/chroma
-    environment:
-      - ANONYMIZED_TELEMETRY=false
 
   # Jaeger — distributed tracing UI + OTLP collector
   # Open http://localhost:16686 to view traces, timelines, and service dependencies
@@ -86,4 +76,3 @@ services:
 
 volumes:
   postgres_data:
-  chroma_data:

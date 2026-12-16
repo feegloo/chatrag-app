@@ -8,7 +8,7 @@ class TestGetSettings:
     def test_defaults(self):
         with patch.dict(os.environ, {}, clear=True):
             settings = get_settings()
-            assert settings.chroma_mode == "local"
+            assert settings.vector_backend == "postgres"
             assert settings.openai_embedding_model == "text-embedding-3-large"
 
     def test_custom_models(self):
@@ -22,3 +22,7 @@ class TestGetSettings:
             settings = get_settings()
             assert settings.openai_chat_model == "gpt-4"
 
+
+    def test_retired_chroma_environment_cannot_select_an_ephemeral_index(self):
+        with patch.dict(os.environ, {'CHROMA_MODE': 'local'}, clear=True):
+            assert get_settings().vector_backend == 'postgres'

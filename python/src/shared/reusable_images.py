@@ -1,7 +1,7 @@
 """Cross-conversation reusable-image semantic index.
 
 Every time the chat pipeline generates an image we also index its
-description (revised prompt + title) into a single global Chroma
+description (revised prompt + title) into a single global PostgreSQL
 collection. Later, when another conversation is about to spend an
 OpenAI image-gen quota on a "write a chapter / poem / story inspired by"
 answer, the backend can query this collection first and — on a
@@ -17,7 +17,7 @@ Design notes:
   ``/api/storage/<ns>/<file>`` URL without another DB round-trip.
 
 * Because each row is a short description (≤ a few hundred tokens), a
-  normal OpenAI embedding + Chroma L2 search is more than fast enough.
+  normal OpenAI embedding + PostgreSQL L2 search is more than fast enough.
 
 * The search is intentionally tolerant: callers can pass a list of
   ``preferred_source_files`` (e.g. the original_names of the currently
@@ -100,7 +100,7 @@ def register_image(
         "image_title": image_title or "",
         "image_prompt": image_prompt or "",
         "user_prompt": user_prompt or "",
-        # Chroma metadata values must be primitive; encode as a delimited
+        # PostgreSQL metadata values must be primitive; encode as a delimited
         # string and split on read.
         "source_original_names": "||".join(source_original_names or []),
     }

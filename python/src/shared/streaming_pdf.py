@@ -1,4 +1,4 @@
-"""Streaming PDF page processor with incremental Chroma upsert.
+"""Streaming PDF page processor with incremental PostgreSQL upsert.
 
 This replaces the serial-loop behaviour in cloud mode for large OCR-heavy
 PDFs (e.g. the 611-page Arabic Mathnawi). The algorithm:
@@ -10,12 +10,12 @@ PDFs (e.g. the 611-page Arabic Mathnawi). The algorithm:
      order — call ``on_page_ready(page_nr, text, source)``. Callers use this
      to:
         • persist the page text to ``pdf_pages``,
-        • chunk and upsert embeddings to Chroma, and
+        • chunk and upsert embeddings to PostgreSQL, and
         • emit a live progress event.
   4. Return ``StreamingPdfResult`` with aggregated text + chunks for
      downstream steps (welcome regen, chapter enrichment, etc.).
 
-Pure function shape: the processor knows nothing about Chroma or Postgres.
+Pure function shape: the processor knows nothing about PostgreSQL or Postgres.
 All side effects are wired via callbacks so this module is test-friendly.
 """
 
@@ -151,7 +151,7 @@ def process_pdf_streaming(
     on_page_ready:
         Called exactly once per page as soon as its text (native, OCR'd, or
         failed) is available. May be invoked from worker threads, so the
-        callback must be thread-safe. Upsertion to Chroma + DB persistence
+        callback must be thread-safe. Upsertion to PostgreSQL + DB persistence
         belongs here.
     on_progress:
         Called after each ``on_page_ready`` with ``(parsed, total)`` for
@@ -183,7 +183,7 @@ def process_pdf_streaming(
                 result.failed_page_count += 1
             parsed += 1
             current = parsed
-        # Fire callbacks outside the lock so Chroma upsert / Postgres insert
+        # Fire callbacks outside the lock so PostgreSQL upsert / Postgres insert
         # don't serialize OCR thread completions.
         if on_page_ready is not None:
             try:

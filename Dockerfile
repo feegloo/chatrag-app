@@ -84,7 +84,7 @@ COPY --from=ui-build /app/ui/dist /app/ui/dist
 COPY backend/sql /app/backend/sql
 
 # Writable directories for runtime
-RUN mkdir -p /app/storage /app/logs /app/data/chroma
+RUN mkdir -p /app/storage /app/logs
 
 # -- Entrypoint script --
 COPY backend/entrypoint.sh /app/backend/entrypoint.sh
@@ -98,8 +98,6 @@ ENV PYTHON_PROJECT_ROOT=/app/python
 ENV PYTHON_SERVER_URL=http://localhost:8321
 ENV STORAGE_ROOT=/app/storage
 ENV LOGS_ROOT=/app/logs
-ENV CHROMA_PERSIST_DIR=/app/data/chroma
-ENV ANONYMIZED_TELEMETRY=False
 
 EXPOSE 8080
 

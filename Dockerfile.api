@@ -20,7 +20,7 @@ COPY backend/package.json /app/backend/package.json
 COPY backend/sql /app/backend/sql
 COPY backend/entrypoint.sh /app/backend/entrypoint.sh
 RUN chmod +x /app/backend/entrypoint.sh && mkdir -p /app/storage /app/logs
-ENV NODE_ENV=production PORT=8080 CHATRAG_RUNTIME_ROLE=api CHROMA_MODE=postgres WORKER_MODE=cloud_run \
+ENV NODE_ENV=production PORT=8080 CHATRAG_RUNTIME_ROLE=api VECTOR_BACKEND=postgres WORKER_MODE=cloud_run \
     PYTHON_BIN=/app/python/.venv/bin/python3 PYTHON_PROJECT_ROOT=/app/python \
     PYTHON_SERVER_URL=http://localhost:8321 STORAGE_ROOT=/app/storage LOGS_ROOT=/app/logs \
     OTEL_ENABLED=false OTEL_SDK_DISABLED=true ANONYMIZED_TELEMETRY=False

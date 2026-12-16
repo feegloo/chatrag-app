@@ -15,7 +15,7 @@ describe('Config', () => {
   it('should have required values', () => {
     expect(config.port).toBeGreaterThan(0);
     expect(config.databaseUrl).toBeDefined();
-    expect(config.chromaMode).toBeDefined();
+    expect(config.vectorBackend).toBeDefined();
   });
 
   it('should have valid storage provider', () => {
@@ -27,10 +27,7 @@ describe('Config', () => {
     expect(config.pythonProjectRoot).toBeDefined();
   });
 
-  it('should have valid Chroma configuration', () => {
-    if (config.chromaMode === 'cloud') {
-      expect(config.chromaApiKey).toBeDefined();
-      expect(config.chromaTenant).toBeDefined();
-    }
+  it('uses persistent PostgreSQL vectors', () => {
+    expect(config.vectorBackend).toBe('postgres');
   });
 });

@@ -84,10 +84,7 @@ CF_UPSTREAM_UPLOAD_URL="${CF_UPSTREAM_UPLOAD_URL:-}"
 CF_SENTRY_DSN="${CF_SENTRY_DSN:-${SENTRY_DSN:-}}"
 CF_SENTRY_ENVIRONMENT="${CF_SENTRY_ENVIRONMENT:-${SENTRY_ENVIRONMENT:-prod}}"
 USER_WIKI_ENABLED="${USER_WIKI_ENABLED:-false}"
-# Chroma Cloud — no longer used (switched to in-process local Chroma for lowest latency)
-# CHROMA_API_KEY="${CHROMA_API_KEY:-}"
-# CHROMA_TENANT="696cf798-1423-4a5f-bb61-c055be3b6318"
-# CHROMA_DATABASE="chatbotqa"
+
 
 # ── Colors ───────────────────────────────────────────────────────────────────
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
@@ -314,7 +311,7 @@ fi
 
 # ── Step 8a: On-demand indexing ────────────────────────────────────────────
 INDEXING_WORKER_MODE="inline"
-VECTOR_MODE="local"
+VECTOR_MODE="postgres"
 INDEXING_RUN_JOB=""
 if [[ "${ON_DEMAND_INDEXING:-false}" == "true" ]]; then
   INDEXING_WORKER_MODE="cloud_run"
@@ -326,7 +323,7 @@ if [[ "${ON_DEMAND_INDEXING:-false}" == "true" ]]; then
     --network default --subnet default --vpc-egress private-ranges-only \
     --memory "$INDEX_MEMORY" --cpu "$INDEX_CPU" --max-retries 1 --task-timeout 30m \
     --command /app/python/.venv/bin/python --args /app/python/src/worker_pubsub.py \
-    --set-env-vars "DATABASE_URL=${DATABASE_URL},OPENAI_API_KEY=${OPENAI_API_KEY},GCS_BUCKET=${GCS_BUCKET},STORAGE_PROVIDER=gcs,CHROMA_MODE=postgres,WORKER_MODE=cloud_run,OTEL_SDK_DISABLED=true,INDEX_JOB_MAX_RETRIES=1,JOB_TIMEOUT_SEC=1740,PDF_PAGE_WORKERS=1,PDF_IMAGE_WORKERS=2" \
+    --set-env-vars "DATABASE_URL=${DATABASE_URL},OPENAI_API_KEY=${OPENAI_API_KEY},GCS_BUCKET=${GCS_BUCKET},STORAGE_PROVIDER=gcs,VECTOR_BACKEND=postgres,WORKER_MODE=cloud_run,OTEL_SDK_DISABLED=true,INDEX_JOB_MAX_RETRIES=1,JOB_TIMEOUT_SEC=1740,PDF_PAGE_WORKERS=1,PDF_IMAGE_WORKERS=2" \
     --quiet
 fi
 
@@ -350,7 +347,7 @@ gcloud run deploy "$SERVICE_NAME" \
 NODE_ENV=production,\
 CHATRAG_RUNTIME_ROLE=${RUNTIME_ROLE},\
 DATABASE_URL=${DATABASE_URL},\
-CHROMA_MODE=${VECTOR_MODE},\
+VECTOR_BACKEND=${VECTOR_MODE},\
 ANONYMIZED_TELEMETRY=False,\
 OTEL_ENABLED=false,\
 OTEL_SDK_DISABLED=true,\
@@ -414,7 +411,7 @@ PUBSUB_TOPIC=${PUBSUB_TOPIC},\
 PUBSUB_SUBSCRIPTION=${PUBSUB_SUBSCRIPTION},\
 PUBSUB_MAX_MESSAGES=1,\
 DATABASE_URL=${DATABASE_URL},\
-CHROMA_MODE=local,\
+VECTOR_BACKEND=postgres,\
 ANONYMIZED_TELEMETRY=False,\
 OTEL_ENABLED=false,\
 OTEL_SDK_DISABLED=true,\

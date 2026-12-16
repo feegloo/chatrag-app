@@ -8,7 +8,7 @@ The production API and document indexer use separate container images. PostgreSQ
 
 The resident Python process loads the answer, retrieval and generation paths. It does not import the document indexing pipeline during startup. The Node process loads the legacy Pub/Sub client and caption translation client only when those features are used.
 
-`CHATRAG_RUNTIME_ROLE=api` disables inline `/index` and `/index-stream` calls. Initial uploads, additional files and retries use the on-demand job. Local development with the full requirements retains inline indexing and optional Chroma backends.
+`CHATRAG_RUNTIME_ROLE=api` disables inline `/index` and `/index-stream` calls. Initial uploads, additional files and retries use the on-demand job. Local development retains inline indexing, using the same PostgreSQL/pgvector backend. Chroma is retired; existing SQL vectors and their embedding models remain unchanged.
 
 ## Indexer
 

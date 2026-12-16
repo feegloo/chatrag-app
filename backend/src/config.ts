@@ -18,12 +18,7 @@ export const config = {
   frontendDistPath: process.env.FRONTEND_DIST_PATH
     ? resolvePath(process.env.FRONTEND_DIST_PATH)
     : '',
-  chromaMode: process.env.CHROMA_MODE || 'local',
-  chromaHttpHost: process.env.CHROMA_HTTP_HOST || 'http://localhost:8000',
-  chromaPersistDir: resolvePath(process.env.CHROMA_PERSIST_DIR || '../data/chroma'),
-  chromaApiKey: process.env.CHROMA_API_KEY || '',
-  chromaTenant: process.env.CHROMA_TENANT || '',
-  chromaDatabase: process.env.CHROMA_DATABASE || '',
+  vectorBackend: 'postgres',
   openAiApiKey: process.env.OPENAI_API_KEY || '',
   openAiChatModel: process.env.OPENAI_CHAT_MODEL || 'gpt-6.2-sol',
   openAiEmbeddingModel: process.env.OPENAI_EMBEDDING_MODEL || 'text-embedding-3-large',

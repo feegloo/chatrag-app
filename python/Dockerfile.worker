@@ -2,7 +2,7 @@
 #
 # Used by the ``chatrag-worker`` Cloud Run Worker Pool that pulls from the
 # indexing Pub/Sub subscription. Contains only the Python source + deps (no
-# Node, no frontend, no backend). All heavy imports (chromadb, fitz,
+# Node, no frontend, no backend). All heavy imports (fitz,
 # openai) are pre-compiled into .pyc so the subscriber cold-starts in
 # a few seconds.
 #
