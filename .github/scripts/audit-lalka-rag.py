@@ -10,7 +10,7 @@ from pathlib import Path
 import psycopg2
 
 sys.path.insert(0, '/app/python/src')
-cid = '7oGhclnz27qE0gwf'
+cid = os.getenv('RAG_AUDIT_CONVERSATION', '7oGhclnz27qE0gwf')
 result = {}
 with psycopg2.connect(os.environ['DATABASE_URL'], connect_timeout=15) as conn:
     conn.set_session(readonly=True)
@@ -57,7 +57,8 @@ def model(prompt):
 def traced(*, chain, params, **kwargs):
     return chain.invoke(params).content, {}
 
-question = 'Kim jest Tomasz Łęcki i jak wygląda jego mieszkanie?'
+question = ('Kim jest Tomasz Łęcki i jak wygląda jego mieszkanie?' if cid == '7oGhclnz27qE0gwf'
+            else 'Jak poradnik opisuje piąty etap gojenia i jak długo on trwa?')
 rows = rag.query_chunks(collection, cid, question, 3, 1.5)
 assert rows, 'No matching Lalka vectors returned'
 result['live_retrieval'] = [{'page':r.get('page'),'chapter_number':r.get('chapter_number'),'chapter_name':r.get('chapter_name'),'distance':r.get('distance'),'text_characters':len(r['text'])} for r in rows]

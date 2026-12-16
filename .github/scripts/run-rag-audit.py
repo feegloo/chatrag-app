@@ -30,13 +30,18 @@ bootstrap = """import base64,json,os
 from google.cloud import storage
 namespace={}
 try:
-    exec(compile(base64.b64decode(CODE),'<read-only-rag-audit>','exec'),namespace)
-    outcome={'ok':True,'result':namespace.get('result',{})}
+    results={}
+    for cid in ['7oGhclnz27qE0gwf']+([EXTRA] if EXTRA else []):
+        os.environ['RAG_AUDIT_CONVERSATION']=cid
+        namespace={}
+        exec(compile(base64.b64decode(CODE),'<read-only-rag-audit>','exec'),namespace)
+        results[cid]=namespace.get('result',{})
+    outcome={'ok':True,'results':results}
 except Exception as error:
     detail=str(error).replace(os.environ.get('DATABASE_URL','UNUSED'),'[database]')
     outcome={'ok':False,'errorType':type(error).__name__,'detail':detail[-500:]}
 storage.Client().bucket(os.environ['GCS_BUCKET']).blob(OBJECT).upload_from_string(json.dumps(outcome),content_type='application/json')
-""".replace('CODE', repr(code)).replace('OBJECT',repr(object_name))
+""".replace('CODE', repr(code)).replace('OBJECT',repr(object_name)).replace('EXTRA',repr(os.getenv('AUDIT_EXTRA_CONVERSATION','')))
 container['command'] = ['/app/python/.venv/bin/python']
 container['args'] = ['-c', bootstrap]
 container['env'] = [e for e in container.get('env',[]) if e['name'] != 'INDEX_JOB_MANIFEST']
@@ -56,3 +61,20 @@ try:
 finally:
     gc('run','jobs','delete',name)
     path.unlink(missing_ok=True)
+
+# Read existing application logs; do not make a request to the application.
+log_filter = ('resource.type="cloud_run_revision" AND resource.labels.service_name="chatrag" '
+              'AND ("7oGhclnz27qE0gwf" OR "MvHd60enAp9oJeur")')
+logs = subprocess.run(['gcloud','logging','read',log_filter,'--project='+project,
+                       '--freshness=2h','--limit=120','--format=json'],
+                      capture_output=True,text=True)
+if logs.returncode:
+    print('GCP_RAG_LOGS='+json.dumps({'available':False,'error':logs.stderr[-300:]}))
+else:
+    entries = json.loads(logs.stdout or '[]')
+    evidence = []
+    for entry in entries:
+        message = entry.get('textPayload') or entry.get('jsonPayload',{}).get('message','')
+        if any(marker in message for marker in ('[FULL PROMPT]','[Q&A LOG] conversation=', 'retriev', 'chunks')):
+            evidence.append({'timestamp':entry.get('timestamp'),'message':message[:500]})
+    print('GCP_RAG_LOGS='+json.dumps({'available':True,'entries_read':len(entries),'evidence':evidence},ensure_ascii=False))

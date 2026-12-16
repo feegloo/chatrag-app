@@ -1,4 +1,4 @@
-# Return probe summaries through GCS, including connection errors.
+# Verify production PostgreSQL vectors, UI-uploaded PDF and Cloud Logging evidence.
 name: Verify existing Lalka vectors and real prompt context
 on:
   push:
@@ -13,6 +13,7 @@ jobs:
     timeout-minutes: 12
     env:
       PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      AUDIT_EXTRA_CONVERSATION: MvHd60enAp9oJeur
     steps:
       - uses: actions/checkout@v4
         with:
