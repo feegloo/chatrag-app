@@ -11,15 +11,12 @@ The production project is `chatbotqa-app` in `europe-west1`.
 | Cloud Run `chatrag-lifecycle` | HTTP wake endpoint and authenticated idle callback | Minimum instances 0, request-based CPU |
 | Cloud SQL `chatrag-db-instance` | PostgreSQL and pgvector | Activation policy `NEVER` after inactivity |
 | Cloud Run Job `chatrag-index-on-demand` | Document indexing | Executes on demand, no idle worker |
-| Cloud Scheduler `chatrag-daily-wake` | `POST https://chatrag.app/api/wake`, daily at 17:50 `Europe/Warsaw` (`50 17 * * *`) | One daily wake, including automatic summer/winter time changes |
 | Cloud Tasks queue `chatrag-idle` | Delayed idle callbacks | Tasks are created after wake, no permanent polling |
 | Cloud Storage | Uploaded files and lifecycle state | Retained storage is billed |
 
 The former load balancer, reserved IP, worker pool, upload proxy and polling Scheduler are retired. Cloud Tasks handles idle callbacks.
 
 ## Wake and sleep
-
-Cloud Scheduler `chatrag-daily-wake` sends the same public wake request as the homepage every day at 17:50 Warsaw time. It does not keep the application permanently awake. The usual inactivity shutdown still applies. `.github/workflows/configure-daily-wake.yml` idempotently configures and tests this schedule; it creates no permanent helper Cloud Run job.
 
 The frontend immediately renders from Firebase and calls `POST /api/wake`. Firebase routes this endpoint to the lifecycle service. The controller starts Cloud SQL if necessary and checks the backend readiness endpoint. Cloud Run starts when requested. The frontend sends one accepted wake request, then polls the backend's read-only readiness endpoint. It displays initialization progress and waits before database-dependent operations. A fully stopped Cloud SQL instance can take several minutes to start.
 

@@ -1,10 +1,10 @@
-name: Configure GCP daily ChatRAG wake
+name: Remove GCP daily ChatRAG wake
 on:
   push:
     branches: [main]
     paths:
-      - '.github/workflows/configure-daily-wake.yml'
-      - '.github/scripts/configure-daily-wake.py'
+      - '.github/workflows/remove-daily-wake.yml'
+      - '.github/scripts/remove-daily-wake.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,4 +25,4 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
       - uses: google-github-actions/setup-gcloud@v2
-      - run: python3 .github/scripts/configure-daily-wake.py
+      - run: python3 .github/scripts/remove-daily-wake.py
