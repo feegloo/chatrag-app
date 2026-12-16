@@ -1,8 +1,11 @@
-"""Run a temporary read-only probe in the existing SQL private network."""
+"""Wake the backend through its normal endpoint, then verify SQL retrieval."""
 import base64
 import json
 import os
 import subprocess
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 project = os.environ['PROJECT_ID']
@@ -11,6 +14,29 @@ def gc(*arguments):
     run = subprocess.run(['gcloud', *arguments, '--project='+project, '--region='+region, '--format=json', '--quiet'], capture_output=True, text=True)
     if run.returncode: raise RuntimeError(run.stderr[-2000:])
     return json.loads(run.stdout or 'null')
+
+deadline = time.monotonic() + 600
+wake_accepted = False
+while time.monotonic() < deadline:
+    try:
+        if not wake_accepted:
+            request = urllib.request.Request('https://chatrag.app/api/wake', data=b'{}', headers={'Content-Type':'application/json'})
+            with urllib.request.urlopen(request, timeout=60) as response:
+                assert response.status in (200, 202)
+                wake_accepted = True
+                print('BACKEND_WAKE_ACCEPTED=' + str(response.status), flush=True)
+        with urllib.request.urlopen('https://chatrag.app/api/lifecycle/ready', timeout=20) as response:
+            if response.status == 200 and json.load(response).get('ready') is True:
+                print('BACKEND_READY=true', flush=True)
+                break
+    except urllib.error.HTTPError as error:
+        if error.code not in (429, 503):
+            raise
+    except (TimeoutError, urllib.error.URLError):
+        pass
+    time.sleep(5)
+else:
+    raise RuntimeError('Backend did not become ready after the normal wake request')
 
 service = gc('run','services','describe','chatrag')
 active = next(t['revisionName'] for t in service['status']['traffic'] if t.get('percent') == 100)
@@ -36,7 +62,17 @@ try:
         namespace={}
         exec(compile(base64.b64decode(CODE),'<read-only-rag-audit>','exec'),namespace)
         results[cid]=namespace.get('result',{})
-    outcome={'ok':True,'results':results}
+    import psycopg2
+    recovery=json.loads(storage.Client().bucket(os.environ['GCS_BUCKET']).blob('chroma-recovery/49804870437/report.json').download_as_bytes())
+    expected={row['target']:row['exported'] for row in recovery}
+    connection=psycopg2.connect(os.environ['DATABASE_URL'],connect_timeout=15)
+    connection.set_session(readonly=True)
+    with connection, connection.cursor() as cursor:
+        cursor.execute('SELECT collection_name,count(*) FROM rag_vectors WHERE collection_name=ANY(%s) GROUP BY collection_name',(list(expected),))
+        actual=dict(cursor.fetchall())
+    connection.close()
+    assert all(actual.get(name,0)>=count for name,count in expected.items()), 'Recovered vector preservation failed'
+    outcome={'ok':True,'results':results,'chroma_recovery':{'collections':len(expected),'vectors':sum(actual.values()),'all_preserved':True}}
 except Exception as error:
     detail=str(error).replace(os.environ.get('DATABASE_URL','UNUSED'),'[database]')
     outcome={'ok':False,'errorType':type(error).__name__,'detail':detail[-500:]}

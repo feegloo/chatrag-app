@@ -1,0 +1,24 @@
+name: Verify cleaned PostgreSQL runtime and preserved vectors
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-retired-runtime.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      AUDIT_EXTRA_CONVERSATION: MvHd60enAp9oJeur
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: python3 .github/scripts/run-rag-audit.py
