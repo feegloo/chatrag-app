@@ -1,3 +1,4 @@
+# Preserve persistent embeddings when a historical collection is missing.
 # Registry tagging uses a separate queue so it cannot cancel a pending deploy.
 name: Deploy lean API and isolated indexer
 on:

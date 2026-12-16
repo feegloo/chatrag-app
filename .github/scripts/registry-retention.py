@@ -87,7 +87,21 @@ for tag, image in sorted(references.items()) + recent_releases:
     # by `docker images describe` on this project.
     digest = image.split('@', 1)[1] if '@' in image else resolved_tags[image]
     package = image.split('@')[0].rsplit(':', 1)[0] if '@' not in image else image.split('@')[0]
-    gc('artifacts', 'docker', 'tags', 'add', package+'@'+digest, package+':'+tag)
+    target = package+':'+tag
+    previous_digest = resolved_tags.get(target)
+    if previous_digest == digest:
+        print('Already protected', tag, digest)
+        continue
+    if previous_digest:
+        host, _, repository, package_name = package.split('/', 3)
+        location = host.removesuffix('-docker.pkg.dev')
+        # Docker tags add deletes/recreates existing tags and needs tags.delete.
+        # The generic update command uses tags.update, already held by Writer.
+        gc('artifacts','tags','update',tag,'--package='+package_name,
+           '--repository='+repository,'--location='+location,'--version='+digest)
+    else:
+        gc('artifacts', 'docker', 'tags', 'add', package+'@'+digest, target)
+    resolved_tags[target] = digest
     print('Protected', tag, digest)
 
 if args.protect_only:

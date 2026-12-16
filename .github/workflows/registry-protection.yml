@@ -1,3 +1,4 @@
+# Move existing tags with tags.update, without expanding IAM.
 name: Protect deployed images and two latest releases
 on:
   push:

@@ -326,7 +326,7 @@ if [[ "${ON_DEMAND_INDEXING:-false}" == "true" ]]; then
     --network default --subnet default --vpc-egress private-ranges-only \
     --memory "$INDEX_MEMORY" --cpu "$INDEX_CPU" --max-retries 1 --task-timeout 30m \
     --command /app/python/.venv/bin/python --args /app/python/src/worker_pubsub.py \
-    --set-env-vars "DATABASE_URL=${DATABASE_URL},OPENAI_API_KEY=${OPENAI_API_KEY},GCS_BUCKET=${GCS_BUCKET},STORAGE_PROVIDER=gcs,CHROMA_MODE=postgres,OTEL_SDK_DISABLED=true,INDEX_JOB_MAX_RETRIES=1,JOB_TIMEOUT_SEC=1740,PDF_PAGE_WORKERS=1,PDF_IMAGE_WORKERS=2" \
+    --set-env-vars "DATABASE_URL=${DATABASE_URL},OPENAI_API_KEY=${OPENAI_API_KEY},GCS_BUCKET=${GCS_BUCKET},STORAGE_PROVIDER=gcs,CHROMA_MODE=postgres,WORKER_MODE=cloud_run,OTEL_SDK_DISABLED=true,INDEX_JOB_MAX_RETRIES=1,JOB_TIMEOUT_SEC=1740,PDF_PAGE_WORKERS=1,PDF_IMAGE_WORKERS=2" \
     --quiet
 fi
 

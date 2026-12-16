@@ -24,6 +24,19 @@ export async function ensureCollectionIndexed(
   const { count } = (await countResp.json()) as { count: number }
   if (count > 0) return false
 
+  if (config.workerMode === 'cloud_run') {
+    // A missing persistent index is a restore/migration problem. Do not silently
+    // regenerate embeddings, or call the API-only Python image's inline indexer.
+    const stored = await query<UploadedFileRecord>(
+      'SELECT storage_key FROM uploaded_files WHERE conversation_id = $1',
+      [storageNamespace || conversationId],
+    )
+    if (stored.rows.length) {
+      throw new Error('The document search index is missing. Restore its vectors or explicitly retry indexing before asking a question.')
+    }
+    return false // Empty conversations can still be used without documents.
+  }
+
   // Collection is empty — gather files for re-indexing
   let files: string[] = []
 
