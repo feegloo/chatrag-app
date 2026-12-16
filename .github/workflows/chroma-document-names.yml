@@ -2,7 +2,7 @@ name: Identify recovered Chroma document names
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/chroma-document-names.yml']
+    paths: ['.github/workflows/chroma-document-names.yml', '.github/scripts/identify-chroma-documents.py']
   workflow_dispatch:
 permissions:
   contents: read
