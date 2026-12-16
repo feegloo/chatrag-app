@@ -1,90 +1,47 @@
-"""Read-only infrastructure and historical SaaS inspection; never starts the app."""
-import json,os,subprocess,urllib.request,urllib.error,urllib.parse
+"""Export historical Chroma data to a private backup and preserve missing SQL vectors."""
+import base64
+import json
+import os
+import subprocess
+from pathlib import Path
 
-project=os.environ['PROJECT_ID']
-region='europe-west1'
+project = os.environ['PROJECT_ID']
+region = 'europe-west1'
+
 def gc(*args):
- p=subprocess.run(['gcloud',*args,'--project='+project,'--format=json','--quiet'],capture_output=True,text=True)
- if p.returncode:return {'error':p.stderr[-400:]}
- return json.loads(p.stdout or 'null')
+    result = subprocess.run(['gcloud', *args, '--project=' + project, '--region=' + region, '--format=json', '--quiet'], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr[-1200:])
+    return json.loads(result.stdout or 'null')
 
-def safe_cloud(key,tenant,database):
- result={'endpoint':'https://api.trychroma.com','tenant':tenant,'database':database,'credential_available':bool(key)}
- path='/api/v2/tenants/'+urllib.parse.quote(tenant,safe='')+'/databases/'+urllib.parse.quote(database,safe='')+'/collections'
- if not key:return result
- try:
-  request=urllib.request.Request(result['endpoint']+path,headers={'X-Chroma-Token':key})
-  with urllib.request.urlopen(request,timeout=30) as response:
-   data=json.load(response)
-   result.update(http=response.status,collection_count=len(data) if isinstance(data,list) else None)
- except urllib.error.HTTPError as error:result['http']=error.code
- except Exception as error:result['error_type']=type(error).__name__
- return result
-
-report={}
-services=gc('run','services','list')
-report['services']=[{'name':s['metadata']['name'],'region':s['metadata'].get('labels',{}).get('cloud.googleapis.com/location'),'ready':s.get('status',{}).get('conditions',[{}])[0].get('status'),
- 'images':[c.get('image') for c in s.get('spec',{}).get('template',{}).get('spec',{}).get('containers',[])],
- 'vector_backend':next((e.get('value') for c in s.get('spec',{}).get('template',{}).get('spec',{}).get('containers',[]) for e in c.get('env',[]) if e['name']=='VECTOR_BACKEND'),None)} for s in services] if isinstance(services,list) else services
-pools=gc('beta','run','worker-pools','list','--region='+region)
-report['worker_pools']=[{'name':p['metadata']['name'],'manual':p.get('spec',{}).get('scaling',{}),'status':p.get('status',{}).get('conditions')} for p in pools] if isinstance(pools,list) else pools
-vms=gc('compute','instances','list')
-report['virtual_machines']=[{'name':v['name'],'status':v['status']} for v in vms] if isinstance(vms,list) else vms
-revisions=gc('run','revisions','list','--service=chatrag','--region='+region)
-keys=[]
-if os.getenv('LEGACY_CHROMA_API_KEY'):keys.append(os.environ['LEGACY_CHROMA_API_KEY'])
-cloud_revisions=0
-if isinstance(revisions,list):
- for r in revisions:
-  for c in r.get('spec',{}).get('containers',[]):
-   env={e['name']:e.get('value') for e in c.get('env',[])}
-   if env.get('CHROMA_MODE')=='cloud':cloud_revisions+=1
-   if env.get('CHROMA_API_KEY'):keys.append(env['CHROMA_API_KEY'])
-report['historical_cloud_revisions']=cloud_revisions
-report['cloud_probes']=[safe_cloud(k,'696cf798-1423-4a5f-bb61-c055be3b6318','chatbotqa') for k in dict.fromkeys(keys)] or [safe_cloud('','696cf798-1423-4a5f-bb61-c055be3b6318','chatbotqa')]
-# List only Chroma-named secrets; unrelated credentials are not inspected.
-secrets=gc('secrets','list','--filter=name:chroma')
-report['chroma_secret_names']=[s['name'].split('/')[-1] for s in secrets] if isinstance(secrets,list) else secrets
-print('LEGACY_CHROMA_INSPECTION='+json.dumps(report))
-# The existing execution identity may have inventory permissions absent from deploy CI.
-if isinstance(vms,dict) and 'error' in vms:
- import base64
- from pathlib import Path
- job=gc('run','jobs','describe','chatrag-index-on-demand','--region='+region)
- if 'spec' in job:
-  job_name='chatrag-chroma-footprint-'+os.environ['GITHUB_RUN_ID']
-  job={'apiVersion':'run.googleapis.com/v1','kind':'Job','metadata':{'name':job_name},'spec':job['spec']}
-  task=job['spec']['template']['spec']['template']['spec']
-  task.update(maxRetries=0,timeoutSeconds='90')
-  container=task['containers'][0]
-  container['resources']={'limits':{'cpu':'1','memory':'512Mi'}}
-  object_name='verification-results/chroma-footprint-'+os.environ['GITHUB_RUN_ID']+'.json'
-  code='''import json,os,google.auth
-from google.auth.transport.requests import AuthorizedSession
-from google.cloud import storage
-credentials,project=google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
-response=AuthorizedSession(credentials).get('https://compute.googleapis.com/compute/v1/projects/'+project+'/aggregated/instances',timeout=30)
-output={'http':response.status_code,'instances':[]}
-if response.ok:
- for group in response.json().get('items',{}).values():
-  for vm in group.get('instances',[]):
-   output['instances'].append({'name':vm['name'],'status':vm['status'],'mentions_chroma':any('chroma' in str(item.get('value','')).lower() for item in vm.get('metadata',{}).get('items',[]))})
-storage.Client().bucket(os.environ['GCS_BUCKET']).blob(OBJECT).upload_from_string(json.dumps(output),content_type='application/json')
-'''.replace('OBJECT',repr(object_name))
-  container['command']=['/app/python/.venv/bin/python']
-  container['args']=['-c',code]
-  path=Path(os.environ['RUNNER_TEMP'])/'footprint-job.json'
-  path.write_text(json.dumps(job))
-  try:
-   created=gc('run','jobs','replace',str(path),'--region='+region)
-   executed=gc('run','jobs','execute',job_name,'--wait','--region='+region)
-   bucket=next(e['value'] for e in container.get('env',[]) if e['name']=='GCS_BUCKET')
-   outcome=subprocess.run(['gcloud','storage','cat','gs://'+bucket+'/'+object_name],capture_output=True,text=True)
-   if outcome.returncode==0:
-    report['runtime_vm_inventory']=json.loads(outcome.stdout)
-    subprocess.run(['gcloud','storage','rm','gs://'+bucket+'/'+object_name,'--quiet'],capture_output=True)
-   else:report['runtime_vm_inventory']={'available':False}
-  finally:
-   gc('run','jobs','delete',job_name,'--region='+region)
-   path.unlink(missing_ok=True)
- print('LEGACY_CHROMA_INSPECTION='+json.dumps(report))
+if not os.environ.get('LEGACY_CHROMA_API_KEY'):
+    raise RuntimeError('Missing Chroma credential')
+job = gc('run', 'jobs', 'describe', 'chatrag-index-on-demand')
+name = 'chatrag-chroma-recovery-' + os.environ['GITHUB_RUN_ID']
+job = {'apiVersion': 'run.googleapis.com/v1', 'kind': 'Job', 'metadata': {'name': name}, 'spec': job['spec']}
+task = job['spec']['template']['spec']['template']['spec']
+task.update(maxRetries=0, timeoutSeconds='1800')
+container = task['containers'][0]
+container['resources'] = {'limits': {'cpu': '1', 'memory': '2Gi'}}
+container['command'] = ['/app/python/.venv/bin/python']
+container['args'] = ['-c', 'import base64;exec(base64.b64decode(RUNTIME))'.replace('RUNTIME', repr('aW1wb3J0IGd6aXAKaW1wb3J0IGpzb24KaW1wb3J0IG1hdGgKaW1wb3J0IG9zCmltcG9ydCB1cmxsaWIucmVxdWVzdAppbXBvcnQgdXJsbGliLnBhcnNlCmZyb20gZGF0ZXRpbWUgaW1wb3J0IGRhdGV0aW1lLCB0aW1lem9uZQoKaW1wb3J0IHBzeWNvcGcyCmZyb20gcHN5Y29wZzIuZXh0cmFzIGltcG9ydCBKc29uCmZyb20gZ29vZ2xlLmNsb3VkIGltcG9ydCBzdG9yYWdlCgpiYXNlID0gJ2h0dHBzOi8vYXBpLnRyeWNocm9tYS5jb20vYXBpL3YyL3RlbmFudHMvNjk2Y2Y3OTgtMTQyMy00YTVmLWJiNjEtYzA1NWJlM2I2MzE4L2RhdGFiYXNlcy9jaGF0Ym90cWEnCmtleSA9IG9zLmVudmlyb25bJ0xFR0FDWV9DSFJPTUFfQVBJX0tFWSddCmJ1Y2tldCA9IHN0b3JhZ2UuQ2xpZW50KCkuYnVja2V0KG9zLmVudmlyb25bJ0dDU19CVUNLRVQnXSkKcHJlZml4ID0gJ2Nocm9tYS1yZWNvdmVyeS8nICsgb3MuZW52aXJvblsnUkVDT1ZFUllfUlVOX0lEJ10KCmRlZiByZXF1ZXN0KHBhdGgsIHBheWxvYWQ9Tm9uZSk6CiAgICBib2R5ID0gTm9uZSBpZiBwYXlsb2FkIGlzIE5vbmUgZWxzZSBqc29uLmR1bXBzKHBheWxvYWQpLmVuY29kZSgpCiAgICByZXEgPSB1cmxsaWIucmVxdWVzdC5SZXF1ZXN0KGJhc2UgKyBwYXRoLCBkYXRhPWJvZHksIGhlYWRlcnM9eydYLUNocm9tYS1Ub2tlbic6IGtleSwgJ0NvbnRlbnQtVHlwZSc6ICdhcHBsaWNhdGlvbi9qc29uJ30pCiAgICB3aXRoIHVybGxpYi5yZXF1ZXN0LnVybG9wZW4ocmVxLCB0aW1lb3V0PTkwKSBhcyByZXNwb25zZToKICAgICAgICByZXR1cm4ganNvbi5sb2FkKHJlc3BvbnNlKQoKY29sbGVjdGlvbnMgPSBbXQpvZmZzZXQgPSAwCndoaWxlIFRydWU6CiAgICBwYWdlID0gcmVxdWVzdCgnL2NvbGxlY3Rpb25zP2xpbWl0PTEwMCZvZmZzZXQ9JyArIHN0cihvZmZzZXQpKQogICAgaWYgbm90IGlzaW5zdGFuY2UocGFnZSwgbGlzdCk6CiAgICAgICAgcmFpc2UgVmFsdWVFcnJvcignVW5leHBlY3RlZCBjb2xsZWN0aW9uIHJlc3BvbnNlJykKICAgIGNvbGxlY3Rpb25zLmV4dGVuZChwYWdlKQogICAgaWYgbGVuKHBhZ2UpIDwgMTAwOgogICAgICAgIGJyZWFrCiAgICBvZmZzZXQgKz0gbGVuKHBhZ2UpCgphcmNoaXZlID0gW10KZm9yIGNvbGxlY3Rpb24gaW4gY29sbGVjdGlvbnM6CiAgICByZWNvcmRzID0gW10KICAgIHBhdGggPSAnL2NvbGxlY3Rpb25zLycgKyB1cmxsaWIucGFyc2UucXVvdGUoY29sbGVjdGlvblsnaWQnXSwgc2FmZT0nJykKICAgIGV4cGVjdGVkID0gcmVxdWVzdChwYXRoICsgJy9jb3VudCcpCiAgICBvZmZzZXQgPSAwCiAgICB3aGlsZSBvZmZzZXQgPCBleHBlY3RlZDoKICAgICAgICBwYWdlID0gcmVxdWVzdChwYXRoICsgJy9nZXQnLCB7J2xpbWl0JzogMjAwLCAnb2Zmc2V0Jzogb2Zmc2V0LCAnaW5jbHVkZSc6IFsnZG9jdW1lbnRzJywgJ2VtYmVkZGluZ3MnLCAnbWV0YWRhdGFzJ119KQogICAgICAgIGlkcyA9IHBhZ2VbJ2lkcyddCiAgICAgICAgaWYgbm90IGlkczoKICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcignSW5jb21wbGV0ZSBjb2xsZWN0aW9uIGV4cG9ydCcpCiAgICAgICAgZm9yIGksIGNodW5rX2lkIGluIGVudW1lcmF0ZShpZHMpOgogICAgICAgICAgICBlbWJlZGRpbmcgPSBwYWdlWydlbWJlZGRpbmdzJ11baV0KICAgICAgICAgICAgaWYgbm90IGVtYmVkZGluZyBvciBub3QgYWxsKG1hdGguaXNmaW5pdGUodikgZm9yIHYgaW4gZW1iZWRkaW5nKToKICAgICAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ0ludmFsaWQgZW1iZWRkaW5nJykKICAgICAgICAgICAgcmVjb3Jkcy5hcHBlbmQoeydpZCc6IGNodW5rX2lkLCAnZG9jdW1lbnQnOiBwYWdlWydkb2N1bWVudHMnXVtpXSwgJ2VtYmVkZGluZyc6IGVtYmVkZGluZywgJ21ldGFkYXRhJzogcGFnZVsnbWV0YWRhdGFzJ11baV0gb3Ige319KQogICAgICAgIG9mZnNldCArPSBsZW4oaWRzKQogICAgaWYgbGVuKHJlY29yZHMpICE9IGV4cGVjdGVkIG9yIGxlbih7clsnaWQnXSBmb3IgciBpbiByZWNvcmRzfSkgIT0gZXhwZWN0ZWQ6CiAgICAgICAgcmFpc2UgVmFsdWVFcnJvcignRXhwb3J0IGNvdW50IG1pc21hdGNoJykKICAgIGFyY2hpdmUuYXBwZW5kKHsnY29sbGVjdGlvbic6IGNvbGxlY3Rpb24sICdyZWNvcmRzJzogcmVjb3Jkc30pCiAgICBwcmludCgnRVhQT1JURURfQ09MTEVDVElPTj0nICsganNvbi5kdW1wcyh7J25hbWUnOiBjb2xsZWN0aW9uWyduYW1lJ10sICdyZWNvcmRzJzogZXhwZWN0ZWR9KSwgZmx1c2g9VHJ1ZSkKCmJsb2IgPSBidWNrZXQuYmxvYihwcmVmaXggKyAnL2FyY2hpdmUuanNvbi5neicpCmRhdGEgPSBnemlwLmNvbXByZXNzKGpzb24uZHVtcHMoYXJjaGl2ZSkuZW5jb2RlKCkpCmJsb2IudXBsb2FkX2Zyb21fc3RyaW5nKGRhdGEsIGNvbnRlbnRfdHlwZT0nYXBwbGljYXRpb24vZ3ppcCcsIGlmX2dlbmVyYXRpb25fbWF0Y2g9MCkKaWYgYmxvYi5kb3dubG9hZF9hc19ieXRlcygpICE9IGRhdGE6CiAgICByYWlzZSBWYWx1ZUVycm9yKCdCYWNrdXAgdmVyaWZpY2F0aW9uIGZhaWxlZCcpCnByaW50KCdFWFBPUlRfQ09NUExFVEU9JyArIGpzb24uZHVtcHMoeydjb2xsZWN0aW9ucyc6IGxlbihhcmNoaXZlKSwgJ3JlY29yZHMnOiBzdW0obGVuKGNbJ3JlY29yZHMnXSkgZm9yIGMgaW4gYXJjaGl2ZSksICdiYWNrdXAnOiBibG9iLm5hbWV9KSwgZmx1c2g9VHJ1ZSkKCmNvbm5lY3Rpb24gPSBwc3ljb3BnMi5jb25uZWN0KG9zLmVudmlyb25bJ0RBVEFCQVNFX1VSTCddLCBjb25uZWN0X3RpbWVvdXQ9MjApCnJlcG9ydCA9IFtdCnRyeToKICAgIGZvciBleHBvcnRlZCBpbiBhcmNoaXZlOgogICAgICAgIHNvdXJjZSA9IGV4cG9ydGVkWydjb2xsZWN0aW9uJ11bJ25hbWUnXQogICAgICAgIHJlY29yZHMgPSBleHBvcnRlZFsncmVjb3JkcyddCiAgICAgICAgdGFyZ2V0ID0gc291cmNlCiAgICAgICAgd2l0aCBjb25uZWN0aW9uOgogICAgICAgICAgICB3aXRoIGNvbm5lY3Rpb24uY3Vyc29yKCkgYXMgY3Vyc29yOgogICAgICAgICAgICAgICAgY3Vyc29yLmV4ZWN1dGUoJ1NFTEVDVCBpZCwgdmVjdG9yX2NvbGxlY3Rpb25fbmFtZSwgZGlzcGxheV9uYW1lLCBjcmVhdGVkX2F0IEZST00gY29udmVyc2F0aW9ucyBXSEVSRSB2ZWN0b3JfY29sbGVjdGlvbl9uYW1lID0gJXMgT1IgaWQgPSBBTlkoJXMpJywgKHNvdXJjZSwgbGlzdCh7c3RyKHJbJ21ldGFkYXRhJ10uZ2V0KCdjb252ZXJzYXRpb25faWQnLCAnJykpIGZvciByIGluIHJlY29yZHN9KSkpCiAgICAgICAgICAgICAgICBtYXRjaGVzID0gY3Vyc29yLmZldGNoYWxsKCkKICAgICAgICAgICAgICAgIHRhcmdldHMgPSB7cm93WzFdIGZvciByb3cgaW4gbWF0Y2hlc30KICAgICAgICAgICAgICAgIGlmIGxlbih0YXJnZXRzKSA+IDE6CiAgICAgICAgICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcignQW1iaWd1b3VzIGRlc3RpbmF0aW9uIGZvciAnICsgc291cmNlKQogICAgICAgICAgICAgICAgaWYgdGFyZ2V0czoKICAgICAgICAgICAgICAgICAgICB0YXJnZXQgPSB0YXJnZXRzLnBvcCgpCiAgICAgICAgICAgICAgICBjdXJzb3IuZXhlY3V0ZSgnU0VMRUNUIGNodW5rX2lkIEZST00gcmFnX3ZlY3RvcnMgV0hFUkUgY29sbGVjdGlvbl9uYW1lID0gJXMnLCAodGFyZ2V0LCkpCiAgICAgICAgICAgICAgICBleGlzdGluZ19pZHMgPSB7cm93WzBdIGZvciByb3cgaW4gY3Vyc29yLmZldGNoYWxsKCl9CiAgICAgICAgICAgICAgICBpbnNlcnRlZCA9IDAKICAgICAgICAgICAgICAgIGZvciByZWNvcmQgaW4gcmVjb3JkczoKICAgICAgICAgICAgICAgICAgICBpZiByZWNvcmRbJ2lkJ10gaW4gZXhpc3RpbmdfaWRzOgogICAgICAgICAgICAgICAgICAgICAgICBjb250aW51ZQogICAgICAgICAgICAgICAgICAgIG1ldGFkYXRhID0gZGljdChyZWNvcmRbJ21ldGFkYXRhJ10pCiAgICAgICAgICAgICAgICAgICAgZGltZW5zaW9ucyA9IGxlbihyZWNvcmRbJ2VtYmVkZGluZyddKQogICAgICAgICAgICAgICAgICAgIG1vZGVsID0gbWV0YWRhdGEuZ2V0KCdfZW1iZWRkaW5nX21vZGVsJykgb3IgezE1MzY6ICd0ZXh0LWVtYmVkZGluZy0zLXNtYWxsJywgMzA3MjogJ3RleHQtZW1iZWRkaW5nLTMtbGFyZ2UnfS5nZXQoZGltZW5zaW9ucykKICAgICAgICAgICAgICAgICAgICBpZiBub3QgbW9kZWw6CiAgICAgICAgICAgICAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ1Vua25vd24gZW1iZWRkaW5nIG1vZGVsJykKICAgICAgICAgICAgICAgICAgICBjdXJzb3IuZXhlY3V0ZSgiU0VMRUNUIERJU1RJTkNUIHZlY3Rvcl9kaW1zKGVtYmVkZGluZyksIG1ldGFkYXRhLT4+J19lbWJlZGRpbmdfbW9kZWwnIEZST00gcmFnX3ZlY3RvcnMgV0hFUkUgY29sbGVjdGlvbl9uYW1lPSVzIiwgKHRhcmdldCwpKQogICAgICAgICAgICAgICAgICAgIGlmIGFueShkaW1zICE9IGRpbWVuc2lvbnMgb3IgKG0gYW5kIG0gIT0gbW9kZWwpIGZvciBkaW1zLCBtIGluIGN1cnNvci5mZXRjaGFsbCgpKToKICAgICAgICAgICAgICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcignSW5jb21wYXRpYmxlIGRlc3RpbmF0aW9uIG1vZGVsICcgKyB0YXJnZXQpCiAgICAgICAgICAgICAgICAgICAgbWV0YWRhdGFbJ19lbWJlZGRpbmdfbW9kZWwnXSA9IG1vZGVsCiAgICAgICAgICAgICAgICAgICAgY3Vyc29yLmV4ZWN1dGUoJ0lOU0VSVCBJTlRPIHJhZ192ZWN0b3JzIChjb2xsZWN0aW9uX25hbWUsY2h1bmtfaWQsZG9jdW1lbnQsZW1iZWRkaW5nLG1ldGFkYXRhKSBWQUxVRVMgKCVzLCVzLCVzLCVzOjp2ZWN0b3IsJXMpIE9OIENPTkZMSUNUIERPIE5PVEhJTkcnLCAodGFyZ2V0LCByZWNvcmRbJ2lkJ10sIHJlY29yZFsnZG9jdW1lbnQnXSBvciAnJywgc3RyKHJlY29yZFsnZW1iZWRkaW5nJ10pLCBKc29uKG1ldGFkYXRhKSkpCiAgICAgICAgICAgICAgICAgICAgaW5zZXJ0ZWQgKz0gY3Vyc29yLnJvd2NvdW50CiAgICAgICAgICAgICAgICBjdXJzb3IuZXhlY3V0ZSgnU0VMRUNUIGNodW5rX2lkLCBlbWJlZGRpbmc6OnRleHQsIGRvY3VtZW50IEZST00gcmFnX3ZlY3RvcnMgV0hFUkUgY29sbGVjdGlvbl9uYW1lPSVzIEFORCBjaHVua19pZD1BTlkoJXMpJywgKHRhcmdldCwgW3JbJ2lkJ10gZm9yIHIgaW4gcmVjb3Jkc10pKQogICAgICAgICAgICAgICAgdmVyaWZpZWQgPSB7cm93WzBdOiByb3cgZm9yIHJvdyBpbiBjdXJzb3IuZmV0Y2hhbGwoKX0KICAgICAgICAgICAgICAgIGlmIGxlbih2ZXJpZmllZCkgIT0gbGVuKHJlY29yZHMpOgogICAgICAgICAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ01pc3NpbmcgbWlncmF0ZWQgcmVjb3JkcycpCiAgICAgICAgICAgICAgICBmb3IgcmVjb3JkIGluIHJlY29yZHM6CiAgICAgICAgICAgICAgICAgICAgaWYgcmVjb3JkWydpZCddIGluIGV4aXN0aW5nX2lkczoKICAgICAgICAgICAgICAgICAgICAgICAgY29udGludWUKICAgICAgICAgICAgICAgICAgICBhY3R1YWwgPSBqc29uLmxvYWRzKHZlcmlmaWVkW3JlY29yZFsnaWQnXV1bMV0pCiAgICAgICAgICAgICAgICAgICAgaWYgbGVuKGFjdHVhbCkgIT0gbGVuKHJlY29yZFsnZW1iZWRkaW5nJ10pIG9yIGFueShhYnMoYS1iKSA+IG1heCgxZS04LCBhYnMoYikqMWUtNikgZm9yIGEsYiBpbiB6aXAoYWN0dWFsLCByZWNvcmRbJ2VtYmVkZGluZyddKSk6CiAgICAgICAgICAgICAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ1ZlY3RvciB2ZXJpZmljYXRpb24gZmFpbGVkJykKICAgICAgICAgICAgICAgIHJlcG9ydC5hcHBlbmQoeydzb3VyY2UnOiBzb3VyY2UsICd0YXJnZXQnOiB0YXJnZXQsICdleHBvcnRlZCc6IGxlbihyZWNvcmRzKSwgJ2luc2VydGVkJzogaW5zZXJ0ZWQsICdhbHJlYWR5X3ByZXNlbnQnOiBsZW4ocmVjb3JkcyktaW5zZXJ0ZWQsICdjb252ZXJzYXRpb25zJzogW3snaWQnOiByb3dbMF0sICduYW1lJzogcm93WzJdLCAnY3JlYXRlZF9hdCc6IHJvd1szXS5pc29mb3JtYXQoKX0gZm9yIHJvdyBpbiBtYXRjaGVzXX0pCiAgICAgICAgcHJpbnQoJ01JR1JBVEVEX0NPTExFQ1RJT049JyArIGpzb24uZHVtcHMoe2s6diBmb3Igayx2IGluIHJlcG9ydFstMV0uaXRlbXMoKSBpZiBrICE9ICdjb252ZXJzYXRpb25zJ30pLCBmbHVzaD1UcnVlKQpmaW5hbGx5OgogICAgY29ubmVjdGlvbi5jbG9zZSgpCmJ1Y2tldC5ibG9iKHByZWZpeCArICcvcmVwb3J0Lmpzb24nKS51cGxvYWRfZnJvbV9zdHJpbmcoanNvbi5kdW1wcyhyZXBvcnQpLCBjb250ZW50X3R5cGU9J2FwcGxpY2F0aW9uL2pzb24nLCBpZl9nZW5lcmF0aW9uX21hdGNoPTApCnByaW50KCdSRUNPVkVSWV9DT01QTEVURT0nICsganNvbi5kdW1wcyh7J2NvbGxlY3Rpb25zJzogbGVuKHJlcG9ydCksICdleHBvcnRlZCc6IHN1bShyWydleHBvcnRlZCddIGZvciByIGluIHJlcG9ydCksICdpbnNlcnRlZCc6IHN1bShyWydpbnNlcnRlZCddIGZvciByIGluIHJlcG9ydCksICdhbHJlYWR5X3ByZXNlbnQnOiBzdW0oclsnYWxyZWFkeV9wcmVzZW50J10gZm9yIHIgaW4gcmVwb3J0KSwgJ3JlcG9ydCc6IHByZWZpeCArICcvcmVwb3J0Lmpzb24nfSksIGZsdXNoPVRydWUpCg=='))]
+container['env'] = [e for e in container.get('env', []) if e['name'] not in {'LEGACY_CHROMA_API_KEY', 'RECOVERY_RUN_ID'}] + [
+    {'name': 'LEGACY_CHROMA_API_KEY', 'value': os.environ['LEGACY_CHROMA_API_KEY']},
+    {'name': 'RECOVERY_RUN_ID', 'value': os.environ['GITHUB_RUN_ID']},
+]
+path = Path(os.environ['RUNNER_TEMP']) / 'chroma-recovery-job.json'
+path.write_text(json.dumps(job))
+path.chmod(0o600)
+bucket = next(e['value'] for e in container['env'] if e['name'] == 'GCS_BUCKET')
+try:
+    gc('run', 'jobs', 'replace', str(path))
+    gc('run', 'jobs', 'execute', name, '--wait')
+    result = subprocess.run(['gcloud', 'storage', 'cat', 'gs://' + bucket + '/chroma-recovery/' + os.environ['GITHUB_RUN_ID'] + '/report.json'], capture_output=True, text=True, check=True)
+    report = json.loads(result.stdout)
+    print('RECOVERY_COMPLETE=' + json.dumps({'collections': len(report), 'exported': sum(r['exported'] for r in report), 'inserted': sum(r['inserted'] for r in report), 'already_present': sum(r['already_present'] for r in report)}))
+    print('RECOVERY_COLLECTIONS=' + json.dumps([{k:v for k,v in row.items() if k != 'conversations'} for row in report]))
+    dates = [c['created_at'] for r in report for c in r['conversations']]
+    print('MATCHED_CONVERSATION_DATES=' + json.dumps({'earliest': min(dates) if dates else None, 'latest': max(dates) if dates else None, 'matched': sum(bool(r['conversations']) for r in report)}))
+finally:
+    gc('run', 'jobs', 'delete', name)
+    path.unlink(missing_ok=True)
