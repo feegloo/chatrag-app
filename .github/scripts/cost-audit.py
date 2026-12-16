@@ -30,7 +30,7 @@ def spec_summary(item, job=False):
             'serviceAnnotations':item.get('metadata',{}).get('annotations',{}),
             'containers':[container(c) for c in task.get('containers',[])],
             'timeout':task.get('timeoutSeconds'), 'concurrency':task.get('containerConcurrency'),
-            'traffic':item.get('status',{}).get('traffic'), 'volumes':task.get('volumes'),
+            'traffic':item.get('status',{}).get('traffic'), 'latestCreated':item.get('status',{}).get('latestCreatedRevisionName'), 'latestReady':item.get('status',{}).get('latestReadyRevisionName'), 'conditions':item.get('status',{}).get('conditions'), 'volumes':task.get('volumes'),
             'lastExecution':item.get('status',{}).get('latestCreatedExecution')}
 
 report={'readAt':dt.datetime.now(dt.timezone.utc).isoformat()}
@@ -39,7 +39,8 @@ report['services']=[spec_summary(s) for s in services] if isinstance(services,li
 jobs = command('run','jobs','list','--region='+REGION)
 report['jobs']=[spec_summary(s, True) for s in jobs] if isinstance(jobs,list) else jobs
 report['repositories']=command('artifacts','repositories','list','--location=all')
-report['images']=command('artifacts','docker','images','list','gcr.io/'+PROJECT,'--include-tags','--limit=1000')
+report['images']=command('artifacts','docker','images','list','us-docker.pkg.dev/'+PROJECT+'/gcr.io','--include-tags','--limit=1000')
+report['sourceImages']=command('artifacts','docker','images','list','europe-west1-docker.pkg.dev/'+PROJECT+'/cloud-run-source-deploy','--include-tags','--limit=1000')
 report['workerPool']=command('beta','run','worker-pools','describe','chatrag-worker','--region='+REGION)
 if isinstance(report['workerPool'],dict) and 'error' not in report['workerPool']:
     report['workerPool']=spec_summary(report['workerPool'])
@@ -48,7 +49,7 @@ if isinstance(report['sql'],dict) and 'error' not in report['sql']:
     sql=report['sql']; report['sql']={'state':sql.get('state'),'settings':{k:sql.get('settings',{}).get(k) for k in ('activationPolicy','tier','dataDiskSizeGb')}}
 report['revisions']=command('run','revisions','list','--service=chatrag','--region='+REGION)
 if isinstance(report['revisions'],list):
-    report['revisions']=[{'name':r.get('metadata',{}).get('name'),'createdAt':r.get('metadata',{}).get('creationTimestamp'),'containers':[container(c) for c in r.get('spec',{}).get('containers',[])]} for r in report['revisions']]
+    report['revisions']=[{'name':r.get('metadata',{}).get('name'),'createdAt':r.get('metadata',{}).get('creationTimestamp'),'containers':[container(c) for c in r.get('spec',{}).get('containers',[])], 'conditions':r.get('status',{}).get('conditions')} for r in report['revisions']]
 key=subprocess.check_output(['gcloud','auth','print-access-token'],text=True).strip()
 end=dt.datetime.now(dt.timezone.utc); start=end-dt.timedelta(days=7)
 report['metrics']={}
@@ -69,6 +70,9 @@ for metric in ('container/cpu/utilizations','container/memory/utilizations','con
                 value=point.get('value',{}); number=float(value.get('doubleValue',value.get('int64Value',0)))
                 group['max']=max(group['max'],number);group['sum']+=number;group['pointCount']+=1
             if points: group['recent'].append({'revision':series.get('resource',{}).get('labels',{}).get('revision_name'), 'points':points[:3]})
+        
+        for group in grouped.values():
+            group['recent']=sorted(group['recent'],key=lambda item:item['points'][0]['interval']['endTime'],reverse=True)[:5]
         report['metrics'][metric]={'services':grouped,'hasMore':bool(data.get('nextPageToken'))}
     except urllib.error.HTTPError as error:
         report['metrics'][metric]={'error':error.code,'detail':error.read().decode()[:1200]}

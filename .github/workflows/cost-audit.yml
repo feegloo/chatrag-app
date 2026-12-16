@@ -1,4 +1,5 @@
 name: Audit ChatRAG runtime costs without waking services
+# Include migrated gcr.io images and exact revision readiness.
 on:
   push:
     branches: [main]
