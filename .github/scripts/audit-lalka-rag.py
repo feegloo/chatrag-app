@@ -1,0 +1,84 @@
+"""Read existing Lalka vectors and real prompt history; never reindex or write SQL."""
+import json
+import os
+import re
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+import psycopg2
+
+sys.path.insert(0, '/app/python/src')
+cid = '7oGhclnz27qE0gwf'
+result = {}
+with psycopg2.connect(os.environ['DATABASE_URL'], connect_timeout=15) as conn:
+    conn.set_session(readonly=True)
+    with conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '30s'")
+        cur.execute("SELECT extversion FROM pg_extension WHERE extname='vector'")
+        result['pgvector_version'] = cur.fetchone()[0]
+        cur.execute('SELECT vector_collection_name,status FROM conversations WHERE id=%s', (cid,))
+        collection, result['conversation_status'] = cur.fetchone()
+        cur.execute('SELECT document,metadata,vector_dims(embedding) FROM rag_vectors WHERE collection_name=%s', (collection,))
+        chunks = cur.fetchall()
+        result['vectors'] = len(chunks)
+        result['embedding_models_and_dimensions'] = dict(Counter(f'{m.get("_embedding_model", "legacy")}:{dim}' for _,m,dim in chunks))
+        result['pages'] = len({str(m.get('page')) for _,m,_ in chunks if m.get('page') is not None})
+        chapter_metadata = {m['chapter_number']:m for _,m,_ in chunks if m.get('chapter_number') is not None}
+        result['chapter_count'] = len(chapter_metadata)
+        result['chapter_examples'] = [{k:m.get(k) for k in ('chapter_number','chapter_name','chapter_start_page','chapter_end_page')} for _,m in sorted(chapter_metadata.items())[:5]]
+        cur.execute("SELECT content FROM conversation_messages WHERE conversation_id=%s AND is_internal=TRUE AND internal_kind='wiki' ORDER BY created_at DESC LIMIT 1", (cid,))
+        wiki_row = cur.fetchone()
+        wiki = wiki_row[0] if wiki_row else ''
+        result['wiki_characters'] = len(wiki)
+        cur.execute("SELECT created_at,operation,model,prompt_tokens,prompt_text FROM prompt_history WHERE conversation_id=%s AND operation='rag.answer' ORDER BY created_at DESC LIMIT 3", (cid,))
+        result['recent_real_prompts'] = []
+        for created,operation,model,tokens,prompt in cur.fetchall():
+            result['recent_real_prompts'].append({
+                'created_at':str(created), 'operation':operation, 'model':model, 'prompt_tokens':tokens,
+                'source_labels':len(re.findall(r'\[Source \d+\]', prompt)),
+                'exact_stored_fragments_in_prompt':sum(bool(text) and text in prompt for text,_,_ in chunks),
+                'full_chapter_in_prompt':'[Full Chapter ' in prompt,
+                'current_wiki_prefix_in_prompt':bool(wiki) and wiki[:200] in prompt,
+            })
+
+from google.cloud import storage
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
+from shared import rag
+from shared.config import get_settings
+
+result['configured_vector_backend'] = get_settings().chroma_mode
+captured = {}
+def model(prompt):
+    captured['text'] = '\n'.join(str(m.content) for m in prompt.to_messages())
+    return AIMessage(content='RAG-AUDIT-OK [1]')
+def traced(*, chain, params, **kwargs):
+    return chain.invoke(params).content, {}
+
+question = 'Kim jest Tomasz Łęcki i jak wygląda jego mieszkanie?'
+rows = rag.query_chunks(collection, cid, question, 3, 1.5)
+assert rows, 'No matching Lalka vectors returned'
+result['live_retrieval'] = [{'page':r.get('page'),'chapter_number':r.get('chapter_number'),'chapter_name':r.get('chapter_name'),'distance':r.get('distance'),'text_characters':len(r['text'])} for r in rows]
+rag.get_llm = lambda: RunnableLambda(model)
+rag.traced_llm_call = traced
+with tempfile.TemporaryDirectory() as directory:
+    bucket = storage.Client().bucket(os.environ['GCS_BUCKET'])
+    for name in ('_chapters.json','_raw_text.json'):
+        blob = bucket.blob(f'indexing-artifacts/{cid}/{name}')
+        if blob.exists():
+            blob.download_to_filename(str(Path(directory, name)))
+    rag.answer_with_citations(collection_name=collection, conversation_id=cid, question=question,
+        top_k=3, wiki_message=wiki, storage_dir=directory,
+        conversation_language_code='pl', conversation_language_name='Polski')
+text = captured['text']
+result['verified_model_input'] = {
+    'retrieved_text_present':any(r['text'] in text for r in rows),
+    'full_chapter_present':'[Full Chapter ' in text,
+    'wiki_present':bool(wiki) and wiki in text,
+    'paid_generation_requests':0,
+    'embedding_query':'real OpenAI embedding and PostgreSQL retrieval',
+}
+assert result['verified_model_input']['retrieved_text_present']
+print('LALKA_RAG_AUDIT='+json.dumps(result, ensure_ascii=False))
