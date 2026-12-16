@@ -19,7 +19,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: chatrag-runtime-production
+  group: chatrag-registry-protection
   cancel-in-progress: false
 jobs:
   protect:
