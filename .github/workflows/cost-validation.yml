@@ -1,0 +1,64 @@
+name: Validate smaller ChatRAG containers offline
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cost-validation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read runtime images and registry permissions without waking SQL
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, urllib.request
+          project = os.environ['PROJECT_ID']
+          def gcloud(*args):
+              return json.loads(subprocess.check_output(['gcloud', *args, '--project='+project, '--region=europe-west1', '--format=json'], text=True))
+          service = gcloud('run','services','describe','chatrag')
+          active = next(t['revisionName'] for t in service['status']['traffic'] if t.get('percent') == 100)
+          revision = gcloud('run','revisions','describe',active)
+          job = gcloud('run','jobs','describe','chatrag-index-on-demand')
+          images = {'MAIN_IMAGE':revision['spec']['containers'][0]['image'], 'INDEX_IMAGE':job['spec']['template']['spec']['template']['spec']['containers'][0]['image']}
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              for key,value in images.items(): f.write(key+'='+value+'\n')
+          token = subprocess.check_output(['gcloud','auth','print-access-token'], text=True).strip()
+          permissions = ['artifactregistry.repositories.update','artifactregistry.versions.delete','artifactregistry.tags.create','artifactregistry.tags.update']
+          for location,repo in [('us','gcr.io'), ('europe-west1','cloud-run-source-deploy')]:
+              request = urllib.request.Request(f'https://artifactregistry.googleapis.com/v1/projects/{project}/locations/{location}/repositories/{repo}:testIamPermissions', data=json.dumps({'permissions':permissions}).encode(), headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              try:
+                  with urllib.request.urlopen(request) as response: print(repo, json.load(response))
+              except Exception as error: print(repo, str(error))
+          print('Active revision:', active)
+          PY
+      - name: Pull existing images
+        run: |
+          gcloud auth configure-docker gcr.io --quiet
+          docker pull "$MAIN_IMAGE"
+          docker pull "$INDEX_IMAGE"
+      - name: Test real application imports, Node health and image payloads at 1 CPU 1 GiB
+        run: |
+          docker run --rm --cpus=1 --memory=1g --memory-swap=1g --network=none --tmpfs /tmp:size=536870912 \
+            -e DATABASE_URL=postgresql://offline:offline@127.0.0.1:1/offline -e OPENAI_API_KEY=offline-test \
+            -e SENTRY_DSN= -e OTEL_ENABLED=false -e OTEL_SDK_DISABLED=true -e WORKER_MODE=inline \
+            -v "$PWD/.github/scripts/resource-benchmark.py:/benchmark.py:ro" \
+            --entrypoint /app/python/.venv/bin/python "$MAIN_IMAGE" /benchmark.py application
+      - name: Test native and scanned 500-page PDF preprocessing at 1 CPU 2 GiB
+        run: |
+          docker run --rm --cpus=1 --memory=2g --memory-swap=2g --network=none --tmpfs /tmp:size=1073741824 \
+            -e DATABASE_URL= -e OPENAI_API_KEY=offline-test -e SENTRY_DSN= -e OTEL_SDK_DISABLED=true \
+            -e PDF_PAGE_WORKERS=1 -e PDF_IMAGE_WORKERS=2 \
+            -v "$PWD/test-files:/fixtures:ro" -v "$PWD/.github/scripts/resource-benchmark.py:/benchmark.py:ro" \
+            --entrypoint /app/python/.venv/bin/python "$INDEX_IMAGE" /benchmark.py indexing
