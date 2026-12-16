@@ -1,3 +1,4 @@
+# Return probe summaries through GCS, including connection errors.
 name: Verify existing Lalka vectors and real prompt context
 on:
   push:
