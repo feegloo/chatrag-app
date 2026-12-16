@@ -1,0 +1,73 @@
+"""Keep two recent versions per image package, plus referenced deployment images.
+
+No SQL or application calls. Tags protect rollback/runtime images before enabling
+repository cleanup. Dry-run is the default; --apply enables the managed policies.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--apply', action='store_true')
+parser.add_argument('--protect-only', action='store_true')
+args = parser.parse_args()
+project = os.environ['PROJECT_ID']
+region = 'europe-west1'
+
+def gc(*arguments):
+    process = subprocess.run(['gcloud', *arguments, '--project='+project, '--format=json', '--quiet'], capture_output=True, text=True)
+    if process.returncode:
+        raise RuntimeError(process.stderr[-1500:])
+    return json.loads(process.stdout or 'null')
+
+references = {}
+services = gc('run', 'services', 'list', '--platform=managed')
+for service in services:
+    name = service['metadata']['name']
+    service_region = service['metadata'].get('labels', {}).get('cloud.googleapis.com/location', region)
+    for i, container in enumerate(service['spec']['template']['spec']['containers']):
+        references[f'deployed-service-{name}-template-{i}'] = container['image']
+    for traffic in service.get('status', {}).get('traffic', []):
+        revision_name = traffic.get('revisionName')
+        if revision_name and (traffic.get('percent', 0) > 0 or traffic.get('tag')):
+            revision = gc('run', 'revisions', 'describe', revision_name, '--region='+service_region)
+            for i, container in enumerate(revision['spec']['containers']):
+                references[f'deployed-service-{name}-{traffic.get("tag", "active")}-{i}'] = container['image']
+for job in gc('run', 'jobs', 'list', '--region='+region):
+    for i, container in enumerate(job['spec']['template']['spec']['template']['spec']['containers']):
+        references[f'deployed-job-{job["metadata"]["name"]}-{i}'] = container['image']
+pool = gc('beta', 'run', 'worker-pools', 'describe', 'chatrag-worker', '--region='+region)
+for i, container in enumerate(pool['spec']['template']['spec']['containers']):
+    references[f'deployed-worker-pool-chatrag-{i}'] = container['image']
+
+for tag, image in sorted(references.items()):
+    if image.startswith('gcr.io/'+project+'/'):
+        image = image.replace('gcr.io/'+project+'/', 'us-docker.pkg.dev/'+project+'/gcr.io/', 1)
+    if not any(image.startswith(host+'/'+project+'/') for host in ('us-docker.pkg.dev', 'europe-west1-docker.pkg.dev')):
+        raise RuntimeError('Unexpected image registry; refusing to alter cleanup policies')
+    # Resolve mutable tags before adding deployment protection tags.
+    metadata = gc('artifacts', 'docker', 'images', 'describe', image)
+    digest = metadata['image_summary']['digest']
+    package = image.split('@')[0].rsplit(':', 1)[0] if '@' not in image else image.split('@')[0]
+    gc('artifacts', 'docker', 'tags', 'add', package+'@'+digest, package+':'+tag)
+    print('Protected', tag, digest)
+
+if args.protect_only:
+    print('Deployment images protected; cleanup mode was not changed.')
+    raise SystemExit(0)
+
+policies = [
+    {'name':'delete-old-images', 'action':{'type':'Delete'}, 'condition':{'tagState':'any','olderThan':'86400s'}},
+    {'name':'keep-two-recent', 'action':{'type':'Keep'}, 'mostRecentVersions':{'keepCount':2}},
+    {'name':'keep-deployed-images', 'action':{'type':'Keep'}, 'condition':{'tagState':'tagged','tagPrefixes':['deployed-']}},
+]
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / 'policies.json'
+    path.write_text(json.dumps(policies))
+    for location, repository in [('us', 'gcr.io'), ('europe-west1', 'cloud-run-source-deploy')]:
+        gc('artifacts', 'repositories', 'set-cleanup-policies', repository, '--location='+location, '--policy='+str(path), '--no-dry-run' if args.apply else '--dry-run')
+        current = gc('artifacts', 'repositories', 'describe', repository, '--location='+location)
+        print(json.dumps({key:current.get(key) for key in ('name','sizeBytes','cleanupPolicies','cleanupPolicyDryRun')}))

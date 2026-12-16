@@ -30,6 +30,11 @@ PROJECT_ID="${GCP_PROJECT_ID:-}"
 REGION="europe-west1"
 SERVICE_NAME="chatrag"
 IMAGE="gcr.io/${PROJECT_ID}/${SERVICE_NAME}"
+# Keep the API modest; large PDF work runs in its separate on-demand job.
+SERVICE_CPU="${SERVICE_CPU:-1}"
+SERVICE_MEMORY="${SERVICE_MEMORY:-1Gi}"
+INDEX_CPU="${INDEX_CPU:-1}"
+INDEX_MEMORY="${INDEX_MEMORY:-2Gi}"
 
 DB_INSTANCE_NAME="chatrag-db-instance"
 DB_PASSWORD="${DB_PASSWORD:-$(openssl rand -base64 16)}"
@@ -302,9 +307,9 @@ if [[ "${ON_DEMAND_INDEXING:-false}" == "true" ]]; then
   gcloud run jobs deploy chatrag-index-on-demand \
     --project "$PROJECT_ID" --region "$REGION" --image "${IMAGE}:latest" \
     --network default --subnet default --vpc-egress private-ranges-only \
-    --memory 2Gi --cpu 2 --max-retries 1 --task-timeout 15m \
+    --memory "$INDEX_MEMORY" --cpu "$INDEX_CPU" --max-retries 1 --task-timeout 30m \
     --command /app/python/.venv/bin/python --args /app/python/src/worker_pubsub.py \
-    --set-env-vars "DATABASE_URL=${DATABASE_URL},OPENAI_API_KEY=${OPENAI_API_KEY},GCS_BUCKET=${GCS_BUCKET},STORAGE_PROVIDER=gcs,CHROMA_MODE=postgres,OTEL_SDK_DISABLED=true,INDEX_JOB_MAX_RETRIES=1,JOB_TIMEOUT_SEC=840" \
+    --set-env-vars "DATABASE_URL=${DATABASE_URL},OPENAI_API_KEY=${OPENAI_API_KEY},GCS_BUCKET=${GCS_BUCKET},STORAGE_PROVIDER=gcs,CHROMA_MODE=postgres,OTEL_SDK_DISABLED=true,INDEX_JOB_MAX_RETRIES=1,JOB_TIMEOUT_SEC=1740,PDF_PAGE_WORKERS=1,PDF_IMAGE_WORKERS=2" \
     --quiet
 fi
 
@@ -318,8 +323,8 @@ gcloud run deploy "$SERVICE_NAME" \
   --subnet default \
   --vpc-egress private-ranges-only \
   --port 8080 \
-  --memory 1Gi \
-  --cpu 2 \
+  --memory "$SERVICE_MEMORY" \
+  --cpu "$SERVICE_CPU" \
   --timeout=1800 \
   --min-instances 0 \
   --max-instances 1 \
