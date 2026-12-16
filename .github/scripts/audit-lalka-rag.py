@@ -1,5 +1,6 @@
 """Read existing Lalka vectors and real prompt history; never reindex or write SQL."""
 import json
+import hashlib
 import os
 import re
 import sys
@@ -16,6 +17,14 @@ with psycopg2.connect(os.environ['DATABASE_URL'], connect_timeout=15) as conn:
     conn.set_session(readonly=True)
     with conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '30s'")
+        if cid == '7oGhclnz27qE0gwf':
+            cur.execute("SELECT count(*),count(DISTINCT collection_name),count(*) FILTER (WHERE vector_dims(embedding)>0) FROM rag_vectors")
+            total, collections, valid = cur.fetchone()
+            cur.execute("SELECT coalesce(metadata->>'_embedding_model','legacy'),vector_dims(embedding),count(*) FROM rag_vectors GROUP BY 1,2")
+            models = [list(row) for row in cur.fetchall()]
+            cur.execute("SELECT count(DISTINCT c.vector_collection_name),count(DISTINCT c.vector_collection_name) FILTER (WHERE EXISTS (SELECT 1 FROM rag_vectors r WHERE r.collection_name=c.vector_collection_name)) FROM conversations c WHERE EXISTS (SELECT 1 FROM uploaded_files f WHERE f.conversation_id=c.id)")
+            referenced, populated = cur.fetchone()
+            result['database_inventory'] = {'vectors':total,'collections':collections,'nonempty_vectors':valid,'models_and_dimensions':models,'file_collections_referenced':referenced,'file_collections_with_vectors':populated}
         cur.execute("SELECT extversion FROM pg_extension WHERE extname='vector'")
         result['pgvector_version'] = cur.fetchone()[0]
         cur.execute('SELECT vector_collection_name,status FROM conversations WHERE id=%s', (cid,))
@@ -36,6 +45,9 @@ with psycopg2.connect(os.environ['DATABASE_URL'], connect_timeout=15) as conn:
         result['recent_real_prompts'] = []
         for created,operation,model,tokens,prompt in cur.fetchall():
             result['recent_real_prompts'].append({
+                'prompt_sha256':hashlib.sha256(prompt.encode()).hexdigest(),
+                'prompt_characters':len(prompt),
+                'source_context_role':'human' if '[human]' in prompt and '[Source ' in prompt.split('[human]',1)[1] else 'unconfirmed',
                 'created_at':str(created), 'operation':operation, 'model':model, 'prompt_tokens':tokens,
                 'source_labels':len(re.findall(r'\[Source \d+\]', prompt)),
                 'exact_stored_fragments_in_prompt':sum(bool(text) and text in prompt for text,_,_ in chunks),
