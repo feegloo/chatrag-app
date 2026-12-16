@@ -3,7 +3,15 @@ name: Build and verify lean API and isolated indexer
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/lean-runtime.yml']
+    paths:
+      - '.github/workflows/lean-runtime.yml'
+      - '.github/workflows/lean-deploy.yml'
+      - '.github/scripts/api-image-audit.py'
+      - '.github/scripts/deploy-lean-runtime.py'
+      - '.github/scripts/resource-benchmark.py'
+      - 'Dockerfile'
+      - 'backend/**'
+      - 'python/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -41,8 +49,8 @@ jobs:
       - name: Build separate API and indexer images
         run: |
           gcloud auth configure-docker gcr.io --quiet
-          docker buildx build --platform linux/amd64 --file Dockerfile.api --tag "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" --load .
-          docker buildx build --platform linux/amd64 --file Dockerfile.api --target lifecycle --tag "gcr.io/$PROJECT_ID/chatrag-lifecycle:$GITHUB_SHA" --load .
+          docker buildx build --platform linux/amd64 --file Dockerfile --tag "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" --load .
+          docker buildx build --platform linux/amd64 --file Dockerfile --target lifecycle --tag "gcr.io/$PROJECT_ID/chatrag-lifecycle:$GITHUB_SHA" --load .
           docker buildx build --platform linux/amd64 --file python/Dockerfile.indexer --tag "gcr.io/$PROJECT_ID/chatrag-indexer:$GITHUB_SHA" --load python/
       - name: Verify the API with no Chroma or document importers installed
         run: |

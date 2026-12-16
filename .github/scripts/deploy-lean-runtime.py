@@ -26,7 +26,7 @@ candidate = 'chatrag-lean-'+os.environ['GITHUB_RUN_ID']
 api_image = 'gcr.io/'+project+'/chatrag-api:'+os.getenv('RUNTIME_SOURCE_SHA',os.environ['GITHUB_SHA'])
 index_image = 'gcr.io/'+project+'/chatrag-indexer:'+os.environ['VERIFIED_BUILD_SHA']
 try:
-    gc('run','jobs','update','chatrag-index-on-demand','--image='+index_image,'--update-env-vars=CHATRAG_RUNTIME_ROLE=indexer,WORKER_MODE=cloud_run,VECTOR_BACKEND=postgres','--remove-env-vars=CHROMA_MODE,CHROMA_API_KEY,CHROMA_TENANT,CHROMA_DATABASE,CHROMA_HTTP_HOST,CHROMA_PERSIST_DIR,ANONYMIZED_TELEMETRY','--cpu=1','--memory=2Gi','--task-timeout=30m')
+    gc('run','jobs','update','chatrag-index-on-demand','--image='+index_image,'--command=/app/python/.venv/bin/python','--args=/app/python/src/run_indexing_job.py','--update-env-vars=CHATRAG_RUNTIME_ROLE=indexer,WORKER_MODE=cloud_run,VECTOR_BACKEND=postgres','--remove-env-vars=CHROMA_MODE,CHROMA_API_KEY,CHROMA_TENANT,CHROMA_DATABASE,CHROMA_HTTP_HOST,CHROMA_PERSIST_DIR,ANONYMIZED_TELEMETRY','--cpu=1','--memory=2Gi','--task-timeout=30m')
     gc('run','services','update','chatrag','--image='+api_image,'--cpu=1','--memory=768Mi','--min-instances=0','--max-instances=1','--update-env-vars=CHATRAG_RUNTIME_ROLE=api,VECTOR_BACKEND=postgres','--remove-env-vars=CHROMA_MODE,CHROMA_API_KEY,CHROMA_TENANT,CHROMA_DATABASE,CHROMA_HTTP_HOST,CHROMA_PERSIST_DIR,ANONYMIZED_TELEMETRY','--revision-suffix=lean-'+os.environ['GITHUB_RUN_ID'],'--no-traffic','--tag=lean-check')
     revision = gc('run','revisions','describe',candidate)
     assert any(c['type']=='Ready' and c['status']=='True' for c in revision['status']['conditions'])

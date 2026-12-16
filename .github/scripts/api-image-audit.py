@@ -6,7 +6,7 @@ from pathlib import Path
 
 from packaging.requirements import Requirement
 
-forbidden = ['chromadb', 'onnxruntime', 'pandas', 'docx2txt', 'pptx', 'openpyxl', 'langchain_community', 'pytest', 'torch', 'transformers', 'notebook', 'pip', 'setuptools']
+forbidden = ['chromadb', 'onnxruntime', 'pandas', 'docx2txt', 'pptx', 'openpyxl', 'langchain_community', 'pytest', 'torch', 'transformers', 'notebook', 'pip', 'setuptools', 'google.cloud.pubsub_v1']
 installed_forbidden = [name for name in forbidden if importlib.util.find_spec(name) is not None]
 packages = []
 dependency_errors = []
@@ -31,3 +31,4 @@ assert not installed_forbidden, installed_forbidden
 assert not dependency_errors, dependency_errors
 assert not any(p['name'].startswith(('opentelemetry-exporter-', 'opentelemetry-instrumentation')) for p in packages)
 print('API_DEPENDENCY_CHECK_OK')
+assert not Path('/app/backend/node_modules/@google-cloud/pubsub').exists()

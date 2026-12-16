@@ -2,7 +2,7 @@
  * Dedicated Postgres LISTEN client that relays worker events to SSE.
  *
  * Architecture recap:
- *   Worker (chatrag-worker Cloud Run Worker Pool)
+ *   Indexer (chatrag-index-on-demand Cloud Run Job)
  *     → INSERT indexing_events
  *     → NOTIFY indexing_events <event_id>
  *   ALL backend (chatrag Cloud Run) instances

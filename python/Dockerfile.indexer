@@ -9,4 +9,4 @@ COPY src/ ./src/
 RUN mkdir -p /app/storage /app/logs
 ENV CHATRAG_RUNTIME_ROLE=indexer VECTOR_BACKEND=postgres STORAGE_PROVIDER=gcs \
     STORAGE_ROOT=/app/storage LOGS_ROOT=/app/logs OTEL_ENABLED=false OTEL_SDK_DISABLED=true
-CMD ["/app/python/.venv/bin/python", "/app/python/src/worker_pubsub.py"]
+CMD ["/app/python/.venv/bin/python", "/app/python/src/run_indexing_job.py"]

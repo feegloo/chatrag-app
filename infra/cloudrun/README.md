@@ -14,7 +14,7 @@ The production project is `chatbotqa-app` in `europe-west1`.
 | Cloud Tasks queue `chatrag-idle` | Delayed idle callbacks | Tasks are created after wake, no permanent polling |
 | Cloud Storage | Uploaded files and lifecycle state | Retained storage is billed |
 
-The former HTTPS load balancer and its reserved public IP were removed. The old `chatrag-cloudsql-idle` Scheduler job is paused. The legacy worker pool and upload service are disabled; they are not required for the current upload and indexing path.
+The former load balancer, reserved IP, worker pool, upload proxy and polling Scheduler are retired. Cloud Tasks handles idle callbacks.
 
 ## Wake and sleep
 
@@ -49,7 +49,7 @@ A fully stopped database reports `state: STOPPED` and `activationPolicy: NEVER`.
 
 ## Deployment
 
-`infra/cloudrun/deploy-gcp.sh` is the general provisioning and deployment script. Review its settings before using it on the existing production project. Historical options can provision a load balancer, worker pool or upload function and are not a description of the current production setup. Firebase Hosting configuration and the lifecycle service must be preserved during deployment. A backend image deployment does not automatically update the separately deployed lifecycle controller.
+Production pushes use the lean runtime build and deployment workflows. They validate API, indexer and Node-only lifecycle images before switching traffic. Firebase Hosting has its own frontend workflow. `infra/cloudrun/deploy-gcp.sh` provisions or updates the API and indexing job for manual setup.
 
 ## Conversation sharing
 

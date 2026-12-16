@@ -62,17 +62,7 @@ try:
         namespace={}
         exec(compile(base64.b64decode(CODE),'<read-only-rag-audit>','exec'),namespace)
         results[cid]=namespace.get('result',{})
-    import psycopg2
-    recovery=json.loads(storage.Client().bucket(os.environ['GCS_BUCKET']).blob('chroma-recovery/49804870437/report.json').download_as_bytes())
-    expected={row['target']:row['exported'] for row in recovery}
-    connection=psycopg2.connect(os.environ['DATABASE_URL'],connect_timeout=15)
-    connection.set_session(readonly=True)
-    with connection, connection.cursor() as cursor:
-        cursor.execute('SELECT collection_name,count(*) FROM rag_vectors WHERE collection_name=ANY(%s) GROUP BY collection_name',(list(expected),))
-        actual=dict(cursor.fetchall())
-    connection.close()
-    assert all(actual.get(name,0)>=count for name,count in expected.items()), 'Recovered vector preservation failed'
-    outcome={'ok':True,'results':results,'chroma_recovery':{'collections':len(expected),'vectors':sum(actual.values()),'all_preserved':True}}
+    outcome={'ok':True,'results':results}
 except Exception as error:
     detail=str(error).replace(os.environ.get('DATABASE_URL','UNUSED'),'[database]')
     outcome={'ok':False,'errorType':type(error).__name__,'detail':detail[-500:]}

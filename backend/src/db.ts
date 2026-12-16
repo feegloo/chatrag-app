@@ -89,7 +89,7 @@ const PDF_PAGES_STATEMENTS = [
 ]
 
 // Idempotent bootstrap for indexing_events relay table. See schema.sql for
-// the design rationale (worker→backend decoupling via Pub/Sub job delivery
+// the design rationale (indexer-to-backend decoupling via Cloud Run job dispatch
 // and DB-persisted progress events for browser reconnect replay).
 //
 // job_id (Pub/Sub UUID) and per-job metadata are embedded in the JSONB

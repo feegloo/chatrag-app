@@ -1,105 +1,40 @@
-# check=skip=SecretsUsedInArgOrEnv
-# ── Stage 1b: Build ui (new SPA, served under /v2/) ──────────────────────────
-FROM node:22-alpine AS ui-build
-WORKDIR /app/ui
-COPY ui/package.json ui/package-lock.json* ./
-RUN set -eux; \
-        npm config set fetch-retries 5; \
-        npm config set fetch-retry-mintimeout 20000; \
-        npm config set fetch-retry-maxtimeout 120000; \
-        for attempt in 1 2 3; do \
-            npm ci && break; \
-            if [ "$attempt" -eq 3 ]; then \
-                exit 1; \
-            fi; \
-            echo "npm ci failed (attempt $attempt), retrying in 10s..."; \
-            sleep 10; \
-        done
-COPY ui/ ./
-# ui imports HomeHero from frontend via alias ../../frontend/src/...
-COPY frontend/src /app/frontend/src
-ENV NODE_ENV=production
-RUN echo "=== ui vite build ===" && npx vite build 2>&1 && echo "=== ui build OK ===" || (echo "=== UI BUILD FAILED ===" && exit 1)
-RUN ls -la /app/ui/dist/ || (echo "=== ERROR: ui/dist/ not found after build ===" && exit 1)
-
-# ── Stage 2: Build backend ───────────────────────────────────────────────────
-FROM node:22-alpine AS backend-build
+# API-only production image. Firebase Hosting serves the frontend.
+FROM node:22-slim AS backend-build
 WORKDIR /app/backend
-COPY backend/package.json backend/package-lock.json* ./
-RUN set -eux; \
-        npm config set fetch-retries 5; \
-        npm config set fetch-retry-mintimeout 20000; \
-        npm config set fetch-retry-maxtimeout 120000; \
-        for attempt in 1 2 3; do \
-            npm ci && break; \
-            if [ "$attempt" -eq 3 ]; then \
-                exit 1; \
-            fi; \
-            echo "npm ci failed (attempt $attempt), retrying in 10s..."; \
-            sleep 10; \
-        done
+COPY backend/package.json backend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY backend/ ./
-ENV NODE_ENV=production
-RUN npm run build
+RUN npm run build && npm prune --omit=dev --no-audit --no-fund && npm cache clean --force
 
-# ── Stage 3: Production image ────────────────────────────────────────────────
-FROM node:22-slim
+FROM node:22-slim AS lifecycle
+WORKDIR /app/backend
+COPY --from=backend-build /app/backend/node_modules ./node_modules
+COPY --from=backend-build /app/backend/dist ./dist
+COPY backend/package.json ./package.json
+ENV NODE_ENV=production PORT=8080
+CMD ["node", "dist/lifecycle-controller.js"]
 
-# Install Python 3 + pip + curl (curl needed for health-check in entrypoint)
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends python3 python3-pip python3-venv curl && \
-    rm -rf /var/lib/apt/lists/*
-
+FROM node:22-slim AS api
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-
-# -- Python dependencies --
-COPY python/requirements.txt /app/python/requirements.txt
-RUN python3 -m venv /app/python/.venv && \
-    /app/python/.venv/bin/pip install --no-cache-dir --retries 1 --timeout 120 -r /app/python/requirements.txt
-COPY python/ /app/python/
-
-# -- Backend production deps --
-COPY backend/package.json backend/package-lock.json* /app/backend/
-RUN set -eux; \
-        cd /app/backend; \
-        npm config set fetch-retries 5; \
-        npm config set fetch-retry-mintimeout 20000; \
-        npm config set fetch-retry-maxtimeout 120000; \
-        for attempt in 1 2 3; do \
-            npm ci --omit=dev && break; \
-            if [ "$attempt" -eq 3 ]; then \
-                exit 1; \
-            fi; \
-            echo "npm ci --omit=dev failed (attempt $attempt), retrying in 10s..."; \
-            sleep 10; \
-        done
-
-# -- Backend compiled code --
+ENV TIKTOKEN_CACHE_DIR=/app/tiktoken-cache
+COPY python/requirements-api.txt /app/python/requirements-api.txt
+RUN python3 -m venv /app/python/.venv \
+    && /app/python/.venv/bin/python -m pip install --no-cache-dir -r /app/python/requirements-api.txt \
+    && /app/python/.venv/bin/python -m pip check \
+    && /app/python/.venv/bin/python -m pip uninstall --yes pip setuptools
+RUN /app/python/.venv/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+COPY python/src /app/python/src
+COPY --from=backend-build /app/backend/node_modules /app/backend/node_modules
 COPY --from=backend-build /app/backend/dist /app/backend/dist
-
-# -- New ui SPA (served under /v2/) --
-COPY --from=ui-build /app/ui/dist /app/ui/dist
-
-# -- SQL schemas --
+COPY backend/package.json /app/backend/package.json
 COPY backend/sql /app/backend/sql
-
-# Writable directories for runtime
-RUN mkdir -p /app/storage /app/logs
-
-# -- Entrypoint script --
 COPY backend/entrypoint.sh /app/backend/entrypoint.sh
-RUN chmod +x /app/backend/entrypoint.sh
-
-ENV NODE_ENV=production
-ENV PORT=8080
-ENV UI_DIST_PATH=/app/ui/dist
-ENV PYTHON_BIN=/app/python/.venv/bin/python3
-ENV PYTHON_PROJECT_ROOT=/app/python
-ENV PYTHON_SERVER_URL=http://localhost:8321
-ENV STORAGE_ROOT=/app/storage
-ENV LOGS_ROOT=/app/logs
-
+RUN chmod +x /app/backend/entrypoint.sh && mkdir -p /app/storage /app/logs
+ENV NODE_ENV=production PORT=8080 CHATRAG_RUNTIME_ROLE=api VECTOR_BACKEND=postgres WORKER_MODE=cloud_run \
+    PYTHON_BIN=/app/python/.venv/bin/python3 PYTHON_PROJECT_ROOT=/app/python \
+    PYTHON_SERVER_URL=http://localhost:8321 STORAGE_ROOT=/app/storage LOGS_ROOT=/app/logs \
+    OTEL_ENABLED=false OTEL_SDK_DISABLED=true ANONYMIZED_TELEMETRY=False
 EXPOSE 8080
-
 WORKDIR /app/backend
 CMD ["./entrypoint.sh"]

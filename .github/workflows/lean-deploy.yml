@@ -10,8 +10,7 @@ on:
     inputs:
       verified_build_sha:
         description: Commit whose split images passed the lean-runtime workflow
-        required: false
-        default: e95cdf985d02d5853e15e6d1f3f9d53c1fedae09
+        required: true
 permissions:
   contents: read
 concurrency:
@@ -24,7 +23,7 @@ jobs:
     timeout-minutes: 25
     env:
       PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
-      VERIFIED_BUILD_SHA: ${{ github.event.workflow_run.head_sha || inputs.verified_build_sha || 'e95cdf985d02d5853e15e6d1f3f9d53c1fedae09' }}
+      VERIFIED_BUILD_SHA: ${{ github.event.workflow_run.head_sha || inputs.verified_build_sha }}
       RUNTIME_SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +36,7 @@ jobs:
           node-version: '22'
       - name: Verify unchanged Python image and corrected additional-file dispatch
         run: |
-          git diff --exit-code "$VERIFIED_BUILD_SHA" HEAD -- python/src python/requirements-api.txt python/requirements-indexer.txt Dockerfile.api python/Dockerfile.indexer
+          git diff --exit-code "$VERIFIED_BUILD_SHA" HEAD -- python/src python/requirements-api.txt python/requirements-indexer.txt Dockerfile python/Dockerfile.indexer
           npm --prefix backend ci --no-audit --no-fund
           npm --prefix backend run lint
           npm --prefix backend test

@@ -100,11 +100,11 @@ askRouter.post('/ask', async (ctx) => {
     userId: userId || 0,
   })
 
-  // Ensure vector collection has data (re-index if Chroma was lost on container restart).
+  // Reuse a preserved vector collection before requesting an index refresh.
   // Skip when the conversation is still being indexed — otherwise we dispatch a second
   // concurrent full-indexing pass (esp. costly for large PDFs in cloud OCR mode), which
   // blocks the /ask response past the client 120s and Cloud Run 300s timeouts.
-  // During 'processing' we answer with whatever chunks are already in Chroma.
+  // During 'processing' we answer with the chunks already stored in PostgreSQL.
   if (data.conversation.status === 'ready') {
     await ensureCollectionIndexed(
       conversationId,

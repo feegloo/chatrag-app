@@ -5,7 +5,7 @@ Enforces the processing policy:
   * Always leave at least 1 CPU free for backend HTTP traffic.
   * Each file reserves 1 or 2 CPU "slots" depending on size / page count.
   * When a new file can't fit in the remaining budget, the caller
-    should delegate to the chatrag-worker service via Pub/Sub.
+    can continue inline without acquiring another reservation.
 
 This is a **soft** limit — slots are counted via a bounded semaphore;
 actual per-file parallelism is handled inside ``page_worker.py`` via
@@ -129,7 +129,7 @@ def try_reserve(slots: int) -> bool:
     """Reserve ``slots`` atomically. Returns ``True`` on success.
 
     A job requesting more slots than ``MAIN_MAX_CPU`` will always be
-    rejected here — callers should delegate it to the worker service.
+    rejected here.
     """
     if slots <= 0:
         return True
@@ -176,7 +176,7 @@ def reserve(slots: int):
 class CpuBudgetExhausted(RuntimeError):
     """Raised by ``reserve`` when the requested slot count is unavailable.
 
-    Callers should catch this and delegate the job to a remote worker.
+    Callers can retry later or explicitly run without a reservation.
     """
 
 

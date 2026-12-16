@@ -1,10 +1,9 @@
-"""Long-running Pub/Sub subscriber for the chatrag-worker service."""
+"""Run one GCS indexing manifest and exit with the execution result."""
 
 from __future__ import annotations
 
 import logging
 import os
-import signal
 import sys
 import time
 from concurrent import futures
@@ -127,18 +126,18 @@ def _persist_indexing_artifacts(conversation_id: str, directory: Path) -> None:
 
 
 def _process_message(message, *, report_retry_error=True) -> None:
-    """Handle a single Pub/Sub message.
+    """Handle one indexing manifest.
 
     ACK on success / unrecoverable failure (don't retry broken payloads).
-    NACK on transient failure so Pub/Sub redelivers.
+    Exit unsuccessfully on transient failures so Cloud Run can retry.
     """
     from shared.indexing import index_documents
-    from shared.pubsub_client import IndexingJobPayload
+    from shared.indexing_job import IndexingJobPayload
 
     try:
         payload = IndexingJobPayload.from_json(message.data)
     except Exception as e:
-        logger.error(f"❌ Malformed Pub/Sub payload (ack to drop): {e}")
+        logger.error(f"❌ Malformed indexing manifest (ack to drop): {e}")
         sentry_sdk.capture_exception(e)
         message.ack()
         return
@@ -153,7 +152,7 @@ def _process_message(message, *, report_retry_error=True) -> None:
         _FIRST_JOB_SEEN = True
         cold_start_seconds = round(time.time() - _PROCESS_BOOT_TS, 3)
         sentry_logger.debug(
-            "chatrag-worker cold start initialized",
+            "chatrag-indexer cold start initialized",
             attributes={
                 "cold_start_seconds": cold_start_seconds,
                 "job_id": payload.job_id,
@@ -162,7 +161,7 @@ def _process_message(message, *, report_retry_error=True) -> None:
             },
         )
         sentry_sdk.capture_message(
-            f"chatrag-worker cold start: {cold_start_seconds}s",
+            f"chatrag-indexer cold start: {cold_start_seconds}s",
             level="debug",
         )
 
@@ -240,7 +239,6 @@ def _process_message(message, *, report_retry_error=True) -> None:
             file_paths=local_paths,
             on_progress=on_progress,
             job_metadata=payload.metadata,
-            allow_delegation=False,
         )
         try:
             job_future.result(timeout=_JOB_TIMEOUT_SEC)
@@ -273,7 +271,7 @@ def _process_message(message, *, report_retry_error=True) -> None:
 
             if isinstance(e, SexualContentError):
                 # Permanent content-policy rejection: emit a typed error event and
-                # ack the message so Pub/Sub does not redeliver it as a transient failure.
+                # complete the job without retrying a permanent rejection.
                 logger.warning(f"🚫 Job {payload.job_id} rejected — sexual content detected")
                 on_progress(
                     "error",
@@ -329,51 +327,11 @@ def run_manifest(object_name: str) -> int:
 
 
 def main() -> int:
-    if manifest := os.environ.get("INDEX_JOB_MANIFEST"):
-        return run_manifest(manifest)
-
-    from google.cloud import pubsub_v1
-
-    from shared.pubsub_client import get_subscription_path
-
-    subscription_path = get_subscription_path()
-    logger.info(f"🚀 chatrag-worker subscribing to {subscription_path}")
-
-    subscriber = pubsub_v1.SubscriberClient()
-
-    max_messages = int(os.environ.get("PUBSUB_MAX_MESSAGES", "1"))
-    flow_control = pubsub_v1.types.FlowControl(max_messages=max_messages)
-
-    streaming_pull_future = subscriber.subscribe(
-        subscription_path,
-        callback=_process_message,
-        flow_control=flow_control,
-    )
-
-    def _shutdown(_signum, _frame):
-        logger.info("🛑 Shutdown signal received; draining subscriber...")
-        streaming_pull_future.cancel()
-
-    signal.signal(signal.SIGTERM, _shutdown)
-    signal.signal(signal.SIGINT, _shutdown)
-
-    try:
-        streaming_pull_future.result()
-    except futures.CancelledError:
-        logger.info("Subscriber cancelled.")
-    except KeyboardInterrupt:
-        streaming_pull_future.cancel()
-        streaming_pull_future.result()
-    except Exception as e:
-        logger.exception(f"Subscriber died unexpectedly: {e}")
-        sentry_sdk.capture_exception(e)
-        return 1
-    finally:
-        from shared.telemetry import flush_processing_errors
-
-        flush_processing_errors(timeout=10.0)
-        subscriber.close()
-    return 0
+    manifest = os.environ.get("INDEX_JOB_MANIFEST")
+    if not manifest:
+        logger.error("INDEX_JOB_MANIFEST is required for an indexing execution")
+        return 2
+    return run_manifest(manifest)
 
 
 if __name__ == "__main__":

@@ -101,7 +101,7 @@ See [tooling-configs.md](./references/tooling-configs.md) for ready-to-use confi
 ### Infra
 
 1. **ShellCheck** for shell scripts — `shellcheck infra/*.sh infra/**/*.sh`.
-2. **Hadolint** for Dockerfiles — `hadolint Dockerfile backend/Dockerfile python/Dockerfile.worker`.
+2. **Hadolint** for Dockerfiles — `hadolint Dockerfile backend/Dockerfile python/Dockerfile.indexer`.
 
 ### CI Integration (optional)
 

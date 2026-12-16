@@ -6,16 +6,7 @@ on:
     paths: ['.github/workflows/registry-protection.yml']
   workflow_dispatch:
   workflow_run:
-    workflows:
-      - Deploy to GCP Cloud Run
-      - Apply validated ChatRAG runtime resource savings
-      - Deploy lean API and isolated indexer
-      - Deploy message editing through conversation token links
-      - Deploy lint fixes and restore the L2 retrieval contract
-      - Deploy character image continuity and repair Lalka metadata
-      - Restore strong authorial style instructions
-      - Review bilingual prompts and verify Polish Lalka context
-      - Scale model context and verify wiki with three images
+    workflows: ['Deploy lean API and isolated indexer']
     types: [completed]
 permissions:
   contents: read

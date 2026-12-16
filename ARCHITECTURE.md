@@ -1,225 +1,41 @@
 # Architecture
 
-## Services
+ChatRAG uses a Vue/TypeScript frontend, a Node/Koa API and a Python/FastAPI engine. PostgreSQL stores conversation data and pgvector embeddings. GCS stores files and generated assets.
 
-- **Frontend** — Vue 3 + TypeScript
-- **Backend** — Node.js + Koa + TypeScript
-- **Python engine** — LangChain + FastAPI
-- **Vector DB** — PostgreSQL/pgvector
-- **Metadata DB** — PostgreSQL
-
-## High-level diagram
-
-```text
-                ┌───────────────────────┐
-                │       Frontend        │
-                │   Vue 3 + TypeScript  │
-                │                       │
-                │ - upload files        │
-                │ - chat UI             │
-                │ - suggested questions │
-                │ - role actions        │
-                └──────────┬────────────┘
-                           │ HTTP / SSE
-                           ▼
-                ┌───────────────────────┐
-                │       Backend         │
-                │   Node.js + Koa       │
-                │                       │
-                │ - upload endpoints    │
-                │ - chat endpoints      │
-                │ - access requests     │
-                │ - role validation     │
-                │ - storage             │
-                │ - Python orchestration│
-                └──────────┬────────────┘
-                           │ spawn / call
-                           ▼
-                ┌───────────────────────┐
-                │        Python         │
-                │  LangChain + FastAPI  │
-                │                       │
-                │ - extract text        │
-                │ - split/chunk         │
-                │ - embeddings          │
-                │ - RAG answering       │
-                └──────────┬────────────┘
-                           │
-                           ▼
-                ┌───────────────────────┐
-                │      Vector DB        │
-                │        PostgreSQL/pgvector         │
-                │                       │
-                │ - embeddings          │
-                │ - chunk metadata      │
-                │ - semantic retrieval  │
-                └───────────────────────┘
+```mermaid
+flowchart TD
+  UI[Firebase frontend] --> API[Cloud Run API and FastAPI]
+  UI --> Controller[Wake and idle controller]
+  API -->|Retrieval and metadata| SQL[PostgreSQL and pgvector]
+  API -->|Files and manifests| GCS[GCS]
+  API -->|Start execution| Indexer[Cloud Run indexing job]
+  Indexer -->|Read files and save artifacts| GCS
+  Indexer -->|Vectors and progress| SQL
+  Controller -->|Start or stop| SQL
+  Controller --> Tasks[Cloud Tasks]
+  Tasks -->|Delayed idle callback| Controller
 ```
 
-## Upload flow
+## Uploads and indexing
 
-```text
-User
-  │
-  ▼
-Frontend upload form
-  │
-  ▼
-POST /upload
-  │
-  ▼
-Backend
-  - create conversationId
-  - assign owner token
-  - store files on disk
-  │
-  ▼
-Python indexer
-  - load uploaded files
-  - extract text
-  - split into chunks
-  - generate embeddings
-  - save vectors to PostgreSQL/pgvector
-  - generate suggested questions
-  │
-  ▼
-Backend marks conversation READY
-  │
-  ▼
-Frontend redirects to /c/<conversationId>
-```
+The API validates access, stores uploads in GCS and writes an indexing manifest. It starts `chatrag-index-on-demand` with `INDEX_JOB_MANIFEST`. The Python job extracts content, creates embeddings, writes PostgreSQL vectors and progress events, then exits. The backend relays `indexing_events` to browsers through SSE. Adding files uses the same path and preserves the existing collection.
 
-## CPU budget & worker delegation
+Local development uses inline indexing. CPU slots are released only when the process acquired them.
 
-The main `chatrag` service caps its own indexing CPU usage at 50% of
-system cores (always leaving ≥1 CPU for HTTP traffic). When a new upload
-would exceed that budget, the job is published to a GCP Pub/Sub topic
-and picked up by `chatrag-worker` — a lightweight Python-only Cloud Run
-service that subscribes to the topic.
+## Answers and generated content
 
-```text
-chatrag (main)
-  ├─ small file + budget free → process inline
-  └─ large file OR budget full → publish to chatrag-indexing topic
-                                            │
-                                            ▼
-                                  chatrag-worker (warm, min=1)
-                                  - pulls JSON job payload
-                                  - downloads PDF (local or gs://)
-                                  - runs index_documents()
-                                  - emits progress to indexing_events
-                                            │
-                                            ▼
-                                  Backend SSE relay → browser
-```
+The resident FastAPI server embeds questions, retrieves relevant PostgreSQL chunks, assembles the prompt and invokes the model. Answers retain citations, conversation history and saved chapter context. PDF rendering and image preparation support generated illustrations and references.
 
-Per-file CPU slot allocation (1 or 2):
-- `<5MB AND <50 pages` → 1 slot
-- otherwise → 2 slots
+## Wake and idle
 
-Job payload (`python/src/shared/pubsub_client.py::IndexingJobPayload`):
-```json
-{
-  "workerName": "chatrag-001",
-  "fileName": ["/local/path.pdf", "gs://bucket/key.pdf"],
-  "conversationId": "...",
-  "collectionName": "...",
-  "jobId": "uuid",
-  "metadata": {"uploadedFileNames": [...], "storedToOriginal": {...}}
-}
-```
+Firebase serves the UI while the backend sleeps. The frontend calls `POST /api/wake`; the Node-only lifecycle controller starts Cloud SQL and checks backend readiness. Delayed Cloud Tasks callbacks stop the database after inactivity, accounting for active indexing executions and activity leases.
 
-`workerName` is advisory — any worker on the shared subscription may
-consume the message. Pub/Sub provides retry + dead-letter; the
-`indexing_events` Postgres table remains the source of truth for
-progress events streamed back to the browser.
+## Persistent data
 
-## Add-more-files flow
+- `conversations`, `uploaded_files` and `conversation_messages` store conversation metadata and history.
+- `rag_vectors` stores text, embeddings and chunk metadata per collection.
+- `pdf_pages` stores extracted pages and chapter information.
+- `indexing_events` persists indexing progress for replay after reconnects.
+- Access-token and access-request tables control conversation permissions.
 
-```text
-Owner / Editor
-  │
-  ▼
-POST /conversations/:id/files
-  │
-  ▼
-Backend validates owner/editor token
-  │
-  ▼
-Store new files
-  │
-  ▼
-Python re-indexes only new files
-  │
-  ▼
-PostgreSQL/pgvector collection grows
-  │
-  ▼
-Future questions search across larger context
-```
-
-## Chat flow
-
-```text
-User asks question
-  │
-  ▼
-POST /ask
-  │
-  ▼
-Backend calls Python answerer
-  │
-  ▼
-Python
-  - embed question
-  - query PostgreSQL/pgvector
-  - build context
-  - call LLM
-  - return answer + citations
-  │
-  ▼
-Frontend renders answer
-```
-
-## Roles
-
-### Owner
-- created the conversation by first upload
-- can upload more files
-- can approve editor requests
-
-### Editor
-- approved by owner
-- can upload more files
-- can expand context for the same conversation
-
-### Viewer
-- can open shared link
-- can chat
-- can request upload access
-
-## Storage model
-
-### Disk
-```text
-/storage/<conversationId>/<uuid>_original_file_name.pdf
-```
-
-### PostgreSQL/pgvector metadata
-```text
-conversation_id
-file_name
-chunk_id
-section
-page
-text
-embedding
-```
-
-## PostgreSQL tables
-
-- conversations
-- uploaded_files
-- suggested_questions
-- conversation_access_tokens
-- access_requests
+See [production deployment](infra/cloudrun/README.md) and [runtime images](docs/architecture/runtime-profiles.md).

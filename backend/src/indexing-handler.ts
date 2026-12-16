@@ -1,8 +1,8 @@
 import { normalizeError } from './utils/errors.js'
 /**
- * Stateless handler for indexing events emitted by the chatrag-worker.
+ * Stateless handler for indexing events emitted by the indexing job.
  *
- * In ``WORKER_MODE=cloud_run``, workers run on a separate Cloud Run service
+ * In ``WORKER_MODE=cloud_run``, indexers run in a separate Cloud Run Job
  * and can't write messages/conversation state directly (that logic lives
  * in TypeScript). They instead INSERT events into ``indexing_events``.
  * Any backend instance LISTEN'ing on that channel picks up NOTIFYs and

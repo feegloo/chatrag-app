@@ -220,8 +220,8 @@ uploadRouter.post('/upload', upload.array('files'), async (ctx) => {
   }
 
   // Fire-and-forget: stream indexing events and emit SSE updates.
-  // In 'cloud_run' worker mode, publish to GCP Pub/Sub; chatrag-worker
-  // pulls the job and emits progress to indexing_events, which the SSE
+  // In 'cloud_run' mode, save a GCS manifest and start a Cloud Run Job.
+  // The job emits progress to indexing_events, which the SSE
   // listener relays to the browser. In 'inline' mode (dev / single-node),
   // run indexing in-process and stream events directly.
   if (config.workerMode === 'cloud_run') {

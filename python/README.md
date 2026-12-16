@@ -7,7 +7,7 @@ Production runtime for indexing uploaded files and answering questions over them
 All Python source lives under `src/` (shared modules under `src/shared/`).
 
 - `src/server.py` — long-running FastAPI server. Backend calls it over HTTP (`/index`, `/answer`, `/enrich-metadata`, etc.). Primary production runtime.
-- `src/worker_pubsub.py` - on-demand Cloud Run Job entry point. Reads a GCS manifest, indexes documents into PostgreSQL and exits.
+- `src/run_indexing_job.py` - on-demand Cloud Run Job entry point. Reads a GCS manifest, indexes documents into PostgreSQL and exits.
 - `src/index_documents.py` — one-shot CLI wrapper around `shared.indexing` for local debugging.
 - `src/answer_question.py` — one-shot CLI wrapper around `shared.rag`.
 - `src/inspect_chunks.py` — debug helper: dumps chunker output for a file.
@@ -31,7 +31,7 @@ All Python source lives under `src/` (shared modules under `src/shared/`).
 | `lang_detect.py` | Language detection |
 | `telemetry.py`, `otel.py`, `llm_instrument.py` | Tracing + LLM accounting |
 | `cpu_budget.py` | Adaptive worker-pool sizing |
-| `pubsub_client.py`, `cloud_dispatch.py` | Cloud dispatch |
+| `indexing_job.py`, `cloud_dispatch.py` | Cloud dispatch |
 | `image_gen.py`, `image_search.py`, `reusable_images.py`, `music_gen.py`, `video_gen.py` | Media integrations |
 | `url_fetch.py` | Allowlisted URL fetcher |
 | `prompt_history.py` | Stores last N prompt renderings for debugging |

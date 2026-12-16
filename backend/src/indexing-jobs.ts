@@ -1,26 +1,5 @@
-/**
- * Indexing pipeline glue between the upload route and the chatrag-worker
- * Cloud Run service.
- *
- * Two responsibilities live here:
- *
- * 1. **Publish** new indexing jobs to the GCP Pub/Sub topic
- *    ``chatrag-indexing``. The worker pulls from
- *    ``chatrag-indexing-sub`` and runs ``index_documents`` on its own
- *    pod, then writes progress events back to ``indexing_events``.
- *
- * 2. **Claim/replay** worker-emitted events from ``indexing_events``.
- *    ``claimIndexingEvent`` is the cross-replica single-writer guarantee
- *    used by ``indexing-events-listener.ts``. ``getEventsSince`` powers
- *    browser-reconnect replay.
- *
- * There is no jobs table any more — Pub/Sub owns the queue. The worker
- * embeds its job UUID and per-job metadata directly in the JSONB
- * ``payload`` column so the backend handler can correlate without
- * touching another table.
- */
+/** Dispatch GCS manifests to the indexing job and relay persisted progress events. */
 
-import type { PubSub, Topic } from '@google-cloud/pubsub'
 import { Storage } from '@google-cloud/storage'
 import { config } from './config.js'
 import { query } from './db.js'
@@ -40,43 +19,14 @@ export type PublishIndexingJobInput = {
   metadata?: Record<string, unknown>
 }
 
-export class PubSubNotConfigured extends Error {
-  constructor() {
-    super(
-      'Pub/Sub is not configured: set PUBSUB_TOPIC (and GOOGLE_APPLICATION_CREDENTIALS or run on GCP)',
-    )
-    this.name = 'PubSubNotConfigured'
-  }
-}
-
-let _client: PubSub | null = null
-let _topic: Topic | null = null
-
-async function getTopic(): Promise<Topic> {
-  const topicName = config.pubsubTopic
-  if (!topicName) throw new PubSubNotConfigured()
-  if (!_client) {
-    const { PubSub } = await import('@google-cloud/pubsub')
-    _client ??= new PubSub({ projectId: config.gcpProjectId || undefined })
-  }
-  if (!_topic) _topic = _client.topic(topicName)
-  return _topic
-}
-
-/**
- * Publish a new indexing job. Resolves with the Pub/Sub message id once
- * the publish RPC completes (sub-second on a warm client).
- *
- * The payload shape mirrors ``python/src/shared/pubsub_client.py`` so the
- * Python ``IndexingJobPayload.from_json`` parser can decode it without
- * special-casing the producer.
- */
 export async function publishIndexingJob(
   input: PublishIndexingJobInput,
 ): Promise<string> {
   if (input.filePaths.length === 0) {
     throw new Error('publishIndexingJob: filePaths must not be empty')
   }
+  const runJob = process.env.INDEXING_RUN_JOB
+  if (!runJob) throw new Error('INDEXING_RUN_JOB is required for cloud_run indexing')
   const payload = {
     workerName: 'chatrag-backend',
     fileName: input.filePaths,
@@ -87,33 +37,29 @@ export async function publishIndexingJob(
     metadata: input.metadata ?? {},
   }
   const data = Buffer.from(JSON.stringify(payload), 'utf8')
-  const runJob = process.env.INDEXING_RUN_JOB
-  if (runJob) {
-    const storage = new Storage()
-    const objectName = `indexing-manifests/${payload.jobId}.json`
-    await storage.bucket(config.gcsBucket).file(objectName).save(data, {
-      resumable: false,
-      contentType: 'application/json',
-      preconditionOpts: { ifGenerationMatch: 0 },
-    })
-    const token = await storage.authClient.getAccessToken()
-    if (!token) throw new Error('No credentials for Cloud Run indexing')
-    const response = await fetch(`https://run.googleapis.com/v2/${runJob}:run`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        overrides: {
-          containerOverrides: [{
-            env: [{ name: 'INDEX_JOB_MANIFEST', value: objectName }],
-          }],
-        },
-      }),
-      signal: AbortSignal.timeout(15_000),
-    })
-    if (!response.ok) throw new Error(`Could not start indexing job (${response.status})`)
-    return payload.jobId
-  }
-  return (await getTopic()).publishMessage({ data })
+  const storage = new Storage()
+  const objectName = `indexing-manifests/${payload.jobId}.json`
+  await storage.bucket(config.gcsBucket).file(objectName).save(data, {
+    resumable: false,
+    contentType: 'application/json',
+    preconditionOpts: { ifGenerationMatch: 0 },
+  })
+  const token = await storage.authClient.getAccessToken()
+  if (!token) throw new Error('No credentials for Cloud Run indexing')
+  const response = await fetch(`https://run.googleapis.com/v2/${runJob}:run`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      overrides: {
+        containerOverrides: [{
+          env: [{ name: 'INDEX_JOB_MANIFEST', value: objectName }],
+        }],
+      },
+    }),
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (!response.ok) throw new Error(`Could not start indexing job (${response.status})`)
+  return payload.jobId
 }
 
 /**
