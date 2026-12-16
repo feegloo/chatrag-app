@@ -1,4 +1,4 @@
-name: Inventory historical Chroma data before any retirement
+name: Inspect former Chroma SaaS and GCP footprint
 on:
   push:
     branches: [main]
@@ -12,6 +12,7 @@ jobs:
     timeout-minutes: 15
     env:
       PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      LEGACY_CHROMA_API_KEY: ${{ secrets.CHROMA_API_KEY }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,4 +21,4 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
       - uses: google-github-actions/setup-gcloud@v2
-      - run: python3 .github/scripts/chroma-inventory.py
+      - run: python3 .github/scripts/legacy-chroma-cloud.py
