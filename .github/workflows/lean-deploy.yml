@@ -81,3 +81,7 @@ jobs:
           docker push "$image"
       - name: Deploy exact revision and preserve database configuration
         run: python3 .github/scripts/deploy-lean-runtime.py
+      - name: Verify preserved Lalka and uploaded PDF retrieval in the deployed runtime
+        env:
+          AUDIT_EXTRA_CONVERSATION: MvHd60enAp9oJeur
+        run: python3 .github/scripts/run-rag-audit.py

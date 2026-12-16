@@ -39,7 +39,7 @@ These instructions guide AI agents (like GitHub Copilot) to be productive and co
 - **Frontend:** Vue 3 + TypeScript ([frontend/](frontend/))
 - **Backend:** Node.js + Koa + TypeScript ([backend/](backend/))
 - **Python AI Engine:** LangChain, Jupyter notebooks, and scripts ([python/](python/))
-- **Vector DB:** Chroma
+- **Vector DB:** PostgreSQL/pgvector
 - **Metadata DB:** PostgreSQL
 - See [ARCHITECTURE.md](ARCHITECTURE.md) for diagrams and details.
 
@@ -73,14 +73,14 @@ Deployment:
 - **Link, don’t embed:** Reference docs like [ARCHITECTURE.md](ARCHITECTURE.md) and [python/README.md](python/README.md) instead of duplicating content.
 - **Indexing:** Use Python scripts for production, notebooks for experimentation.
 - **File Uploads:** Handled by backend, stored on disk (can be swapped for S3).
-- **Vector Store:** Chroma collections are per conversation.
+- **Vector Store:** PostgreSQL `rag_vectors` collections are per conversation.
 - **Shareable URLs:** Format: `/c/<conversationId>`
 
 ---
 
 ## Potential Pitfalls
 - Ensure Python and Node environments are set up before running scripts.
-- Chroma and PostgreSQL must be running for full functionality (see docker-compose.yml).
+- PostgreSQL with the pgvector extension must be running for full functionality (see docker-compose.yml).
 - For cloud deploy, see [infra/cloudrun/README.md](infra/cloudrun/README.md).
 
 ---

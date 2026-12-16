@@ -21,10 +21,16 @@ with psycopg2.connect(os.environ['DATABASE_URL'], connect_timeout=15) as conn:
         cur.execute("""WITH files AS (
               SELECT conversation_id,string_agg(DISTINCT original_name, '; ' ORDER BY original_name) names,
                      count(*) file_count FROM uploaded_files GROUP BY conversation_id
-            ) SELECT c.id,coalesce(nullif(c.display_name,''),f.names,'Rozmowa '||c.id),
+            ) SELECT c.id,coalesce(nullif(c.display_name,''),f.names,t.title,'Rozmowa '||c.id),
                 c.vector_collection_name,c.storage_namespace,c.status,
                 coalesce(f.file_count,0),c.parent_conversation_id,c.parent_message_id
             FROM conversations c LEFT JOIN files f ON f.conversation_id=c.storage_namespace
+            LEFT JOIN LATERAL (
+                SELECT substring(m.content from '(?m)^#{1,2} +([^' || chr(10) || ']+)') title
+                FROM conversation_messages m WHERE m.conversation_id=c.id AND m.role='assistant'
+                  AND m.is_internal=FALSE AND m.content ~ '(?m)^#{1,2} +'
+                ORDER BY m.created_at LIMIT 1
+            ) t ON TRUE
             ORDER BY c.created_at,c.id""")
         conversations=[]
         for cid,name,collection,namespace,status,files,parent,pm in cur.fetchall():
