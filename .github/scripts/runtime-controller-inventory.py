@@ -45,22 +45,12 @@ for kind, url in endpoints.items():
    row['pubsub_topic'] = item['pubsubTarget'].get('topicName')
   output.append(row)
  report[kind] = {'items':output, 'has_more':bool(data.get('nextPageToken'))}
-import psycopg2
-connection = psycopg2.connect(os.environ['DATABASE_URL'], connect_timeout=15)
-connection.set_session(readonly=True)
-with connection, connection.cursor() as cursor:
- cursor.execute("SELECT status,count(*) FROM conversations GROUP BY status")
- report['conversation_statuses'] = dict(cursor.fetchall())
- cursor.execute("SELECT to_regclass('public.jobs')")
- if cursor.fetchone()[0]:
-  cursor.execute('SELECT status,count(*) FROM jobs GROUP BY status')
-  report['job_statuses'] = dict(cursor.fetchall())
-connection.close()
 storage.Client().bucket(os.environ['GCS_BUCKET']).blob(OBJECT).upload_from_string(json.dumps(report),content_type='application/json')
 '''
 name = 'chatrag-controller-audit-' + os.environ['GITHUB_RUN_ID']
 object_name = 'verification-results/runtime-controller-audit-' + os.environ['GITHUB_RUN_ID'] + '.json'
 code = code.replace('OBJECT', repr(object_name))
+code = 'import traceback\ntry:\n' + ''.join('    ' + line + '\n' for line in code.splitlines()) + '\nexcept Exception:\n    from google.cloud import storage\n    import os,json\n    storage.Client().bucket(os.environ["GCS_BUCKET"]).blob(' + repr(object_name) + ').upload_from_string(json.dumps({"runtime_error":traceback.format_exc()}))\n    raise\n'
 job = gc('run', 'jobs', 'describe', 'chatrag-index-on-demand')
 job = {'apiVersion':'run.googleapis.com/v1','kind':'Job','metadata':{'name':name},'spec':job['spec']}
 task = job['spec']['template']['spec']['template']['spec']
@@ -75,7 +65,12 @@ path.chmod(0o600)
 bucket = next(e['value'] for e in container['env'] if e['name']=='GCS_BUCKET')
 try:
     gc('run','jobs','replace',str(path))
-    gc('run','jobs','execute',name,'--wait')
+    try:
+        gc('run','jobs','execute',name,'--wait')
+    finally:
+        detail = subprocess.run(['gcloud','storage','cat','gs://' + bucket + '/' + object_name],capture_output=True,text=True)
+        if detail.returncode == 0:
+            print('RUNTIME_CONTROLLER_INVENTORY=' + detail.stdout.strip())
     result = subprocess.run(['gcloud','storage','cat','gs://' + bucket + '/' + object_name],capture_output=True,text=True,check=True)
     print('RUNTIME_CONTROLLER_INVENTORY=' + result.stdout.strip())
 finally:

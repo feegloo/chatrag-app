@@ -1,4 +1,5 @@
 name: Inspect runtime scheduling and indexing dependencies
+# Inspect control-plane APIs without opening a SQL connection.
 on:
   push:
     branches: [main]

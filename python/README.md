@@ -7,7 +7,7 @@ Production runtime for indexing uploaded files and answering questions over them
 All Python source lives under `src/` (shared modules under `src/shared/`).
 
 - `src/server.py` — long-running FastAPI server. Backend calls it over HTTP (`/index`, `/answer`, `/enrich-metadata`, etc.). Primary production runtime.
-- `src/worker_pubsub.py` — Cloud Run Worker that pulls indexing jobs from GCP Pub/Sub (GCP prod).
+- `src/worker_pubsub.py` - on-demand Cloud Run Job entry point. Reads a GCS manifest, indexes documents into PostgreSQL and exits.
 - `src/index_documents.py` — one-shot CLI wrapper around `shared.indexing` for local debugging.
 - `src/answer_question.py` — one-shot CLI wrapper around `shared.rag`.
 - `src/inspect_chunks.py` — debug helper: dumps chunker output for a file.
@@ -48,9 +48,9 @@ cd python
 python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env  # fill in OPENAI_API_KEY etc.
+# Set OPENAI_API_KEY and DATABASE_URL in .env.
 
-uvicorn server:app --app-dir src --host 0.0.0.0 --port 8321 --reload
+uvicorn server:app --app-dir src --env-file .env --host 0.0.0.0 --port 8321 --reload
 ```
 
 ## Optional: local-llm-pdf-ocr for scanned PDFs
