@@ -365,68 +365,6 @@ WORKER_MODE=${INDEXING_WORKER_MODE},\
 INDEXING_RUN_JOB=${INDEXING_RUN_JOB},\
 LIFECYCLE_BUCKET=${LIFECYCLE_BUCKET:-}"
 
-# ── Step 8b: Deploy chatrag-worker (Cloud Run Worker Pool, Pub/Sub-driven) ──
-# Lightweight Python-only container (no Node, no frontend) that pulls from
-# the indexing Pub/Sub subscription and processes whole PDFs. Deployed as a
-# Cloud Run *Worker Pool* (no HTTP ingress, no request-driven scaling) —
-# idle replicas fetch the next message themselves after ACKing the previous
-# one. Enabled by default; set DEPLOY_WORKER=false to skip.
-WORKER_SERVICE_NAME="chatrag-worker"
-WORKER_IMAGE="gcr.io/${PROJECT_ID}/${WORKER_SERVICE_NAME}"
-
-if [[ "${DEPLOY_WORKER:-false}" == "true" ]]; then
-  info "Step 8b/9: Building + deploying ${WORKER_SERVICE_NAME} (Worker Pool)..."
-
-  # Lightweight image — Python only, no frontend.
-  docker build -f python/Dockerfile.worker -t "${WORKER_IMAGE}:latest" python/
-  docker push "${WORKER_IMAGE}:latest"
-
-  # Preserve the current instance count so a paused worker stays paused after deploy.
-  # Only fall back to WORKER_INSTANCES if the pool doesn't exist yet.
-  CURRENT_WORKER_INSTANCES=$(gcloud beta run worker-pools describe "$WORKER_SERVICE_NAME" \
-    --project "$PROJECT_ID" \
-    --region "$REGION" \
-    --format="value(scaling.manualInstanceCount)" 2>/dev/null || echo "")
-  if [[ -n "$CURRENT_WORKER_INSTANCES" ]]; then
-    EFFECTIVE_WORKER_INSTANCES="$CURRENT_WORKER_INSTANCES"
-    info "  Preserving current instance count: ${EFFECTIVE_WORKER_INSTANCES} (worker stays $([ "$EFFECTIVE_WORKER_INSTANCES" = "0" ] && echo "PAUSED" || echo "RUNNING"))"
-  else
-    EFFECTIVE_WORKER_INSTANCES="${WORKER_INSTANCES:-0}"
-    info "  Worker pool not found — creating with ${EFFECTIVE_WORKER_INSTANCES} instance(s)"
-  fi
-
-  gcloud beta run worker-pools deploy "$WORKER_SERVICE_NAME" \
-    --image "${WORKER_IMAGE}:latest" \
-    --region "$REGION" \
-    --network default \
-    --subnet default \
-    --vpc-egress private-ranges-only \
-    --memory 1Gi \
-    --cpu 1 \
-    --instances "${EFFECTIVE_WORKER_INSTANCES}" \
-    --set-env-vars "\
-PYTHONUNBUFFERED=1,\
-GCP_PROJECT_ID=${GCP_PROJECT_ID},\
-PUBSUB_TOPIC=${PUBSUB_TOPIC},\
-PUBSUB_SUBSCRIPTION=${PUBSUB_SUBSCRIPTION},\
-PUBSUB_MAX_MESSAGES=1,\
-DATABASE_URL=${DATABASE_URL},\
-VECTOR_BACKEND=postgres,\
-ANONYMIZED_TELEMETRY=False,\
-OTEL_ENABLED=false,\
-OTEL_SDK_DISABLED=true,\
-OPENAI_API_KEY=${OPENAI_API_KEY},\
-STORAGE_PROVIDER=gcs,\
-GCS_BUCKET=${GCS_BUCKET},\
-WORKER_MODE=pubsub_worker,\
-SENTRY_DSN=${SENTRY_DSN:-},\
-SENTRY_ENVIRONMENT=prod"
-
-  info "  ${WORKER_SERVICE_NAME} worker pool deployed (pulling ${PUBSUB_SUBSCRIPTION})"
-else
-  warn "Step 8b/9: Skipping chatrag-worker deployment (DEPLOY_WORKER=false)"
-fi
-
 # ── Step 8c: Sync frontend static dist to Cloud CDN bucket ───────────────────
 if [[ "${ENABLE_STATIC_CDN}" == "true" ]]; then
   info "Step 8c/9: Syncing frontend dist to Cloud CDN bucket..."

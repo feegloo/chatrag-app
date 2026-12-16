@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -17,6 +18,8 @@ traffic = [t for t in service['status']['traffic'] if t.get('percent',0)>0]
 assert len(traffic)==1 and traffic[0]['percent']==100
 previous = traffic[0]['revisionName']
 job = gc('run','jobs','describe','chatrag-index-on-demand')
+lifecycle = gc('run','services','describe','chatrag-lifecycle')
+lifecycle_previous = next(t['revisionName'] for t in lifecycle['status']['traffic'] if t.get('percent') == 100)
 rollback = Path(os.environ['RUNNER_TEMP'])/'index-rollback.json'
 rollback.write_text(json.dumps({'apiVersion':'run.googleapis.com/v1','kind':'Job','metadata':{'name':'chatrag-index-on-demand'},'spec':job['spec']}))
 candidate = 'chatrag-lean-'+os.environ['GITHUB_RUN_ID']
@@ -43,8 +46,23 @@ try:
     gc('run','services','update-traffic','chatrag','--remove-tags=lean-check')
     state = gc('run','services','describe','chatrag')
     assert any(t.get('revisionName')==candidate and t.get('percent')==100 for t in state['status']['traffic'])
+    lifecycle_image = 'gcr.io/'+project+'/chatrag-lifecycle:'+os.environ['VERIFIED_BUILD_SHA']
+    lifecycle_candidate = 'chatrag-lifecycle-lean-'+os.environ['GITHUB_RUN_ID']
+    gc('run','services','update','chatrag-lifecycle','--image='+lifecycle_image,'--command=node','--args=dist/lifecycle-controller.js','--revision-suffix=lean-'+os.environ['GITHUB_RUN_ID'],'--no-traffic','--tag=lifecycle-check')
+    controller = gc('run','services','describe','chatrag-lifecycle')
+    tagged_controller = next(t for t in controller['status']['traffic'] if t.get('tag') == 'lifecycle-check')
+    assert tagged_controller['revisionName'] == lifecycle_candidate
+    try:
+        urllib.request.urlopen(tagged_controller['url']+'/api/lifecycle/wake',timeout=60)
+        raise RuntimeError('Retired lifecycle endpoint unexpectedly accepted a request')
+    except urllib.error.HTTPError as error:
+        assert error.code == 410, error.code
+    gc('run','services','update-traffic','chatrag-lifecycle','--to-revisions='+lifecycle_candidate+'=100')
+    gc('run','services','update-traffic','chatrag-lifecycle','--remove-tags=lifecycle-check')
+    print('LIFECYCLE_DEPLOY_VERIFIED='+json.dumps({'revision':lifecycle_candidate,'image':lifecycle_image,'python_installed':False,'retired_endpoint_status':410}))
     print('LEAN_DEPLOY_VERIFIED='+json.dumps({'revision':candidate,'api_limits':container['resources']['limits'],'vector_backend':settings['VECTOR_BACKEND'],'traffic':100,'health':200,'index_image':index_image,'sql_configuration_changed':False}))
 except Exception:
+    gc('run','services','update-traffic','chatrag-lifecycle','--to-revisions='+lifecycle_previous+'=100','--remove-tags=lifecycle-check')
     gc('run','services','update-traffic','chatrag','--to-revisions='+previous+'=100','--remove-tags=lean-check')
     gc('run','jobs','replace',str(rollback))
     raise

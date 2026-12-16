@@ -21,7 +21,7 @@ class RuntimeProfileTests(unittest.TestCase):
             forbidden = {'chromadb', 'onnxruntime', 'pandas', 'docx2txt', 'pptx', 'openpyxl', 'langchain_community'}
             class WithoutIndexingPackages(importlib.abc.MetaPathFinder):
                 def find_spec(self, fullname, path=None, target=None):
-                    if fullname.split('.')[0] in forbidden or fullname == 'shared.indexing':
+                    if fullname.split('.')[0] in forbidden or fullname.startswith(('opentelemetry.exporter.', 'opentelemetry.instrumentation.')) or fullname == 'shared.indexing':
                         raise ModuleNotFoundError(fullname)
             sys.meta_path.insert(0, WithoutIndexingPackages())
             import server

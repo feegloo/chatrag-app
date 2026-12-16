@@ -71,9 +71,9 @@ for service in services:
 for job in gc('run', 'jobs', 'list', '--region='+region):
     for i, container in enumerate(job['spec']['template']['spec']['template']['spec']['containers']):
         references[f'deployed-job-{job["metadata"]["name"]}-{i}'] = container['image']
-pool = gc('beta', 'run', 'worker-pools', 'describe', 'chatrag-worker', '--region='+region)
-for i, container in enumerate(pool['spec']['template']['spec']['containers']):
-    references[f'deployed-worker-pool-chatrag-{i}'] = container['image']
+for pool in gc('beta', 'run', 'worker-pools', 'list', '--region='+region):
+    for i, container in enumerate(pool['spec']['template']['spec']['containers']):
+        references[f'deployed-worker-pool-{pool["metadata"]["name"]}-{i}'] = container['image']
 
 for tag, image in sorted(references.items()) + recent_releases:
     if image.startswith('gcr.io/'+project+'/'):

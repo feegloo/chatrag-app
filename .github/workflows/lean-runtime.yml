@@ -1,4 +1,4 @@
-# Rebuild and validate PostgreSQL-only runtimes after retiring Chroma.
+# Build and validate the production API and PostgreSQL document indexer.
 name: Build and verify lean API and isolated indexer
 on:
   push:
@@ -42,6 +42,7 @@ jobs:
         run: |
           gcloud auth configure-docker gcr.io --quiet
           docker buildx build --platform linux/amd64 --file Dockerfile.api --tag "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" --load .
+          docker buildx build --platform linux/amd64 --file Dockerfile.api --target lifecycle --tag "gcr.io/$PROJECT_ID/chatrag-lifecycle:$GITHUB_SHA" --load .
           docker buildx build --platform linux/amd64 --file python/Dockerfile.indexer --tag "gcr.io/$PROJECT_ID/chatrag-indexer:$GITHUB_SHA" --load python/
       - name: Verify the API with no Chroma or document importers installed
         run: |
@@ -49,6 +50,11 @@ jobs:
             -e SENTRY_DSN= -v "$PWD/python/tests:/checks:ro" \
             --entrypoint /app/python/.venv/bin/python "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" \
             -m unittest discover -s /checks -p test_runtime_profiles.py -v
+      - name: Verify installed API packages and dependency consistency
+        run: |
+          docker run --rm --network=none --entrypoint /app/python/.venv/bin/python \
+            -v "$PWD/.github/scripts/api-image-audit.py:/audit.py:ro" \
+            "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" /audit.py
       - name: Measure concurrent long-context answers, image preparation and upload memory
         run: |
           docker run --rm --cpus=1 --memory=512m --memory-swap=512m --network=none --tmpfs /tmp:size=268435456 \
@@ -67,8 +73,20 @@ jobs:
             --entrypoint /app/python/.venv/bin/python "gcr.io/$PROJECT_ID/chatrag-indexer:$GITHUB_SHA" /benchmark.py indexing \
             > "$RUNNER_TEMP/index-resource-result.log" 2>&1 || { tail -60 "$RUNNER_TEMP/index-resource-result.log"; exit 1; }
           grep 'BENCHMARK_RESULT=' "$RUNNER_TEMP/index-resource-result.log"
+      - name: Validate the lifecycle controller without Python
+        run: |
+          image="gcr.io/$PROJECT_ID/chatrag-lifecycle:$GITHUB_SHA"
+          docker run --rm --network=none --entrypoint node "$image" -e "const fs=require('node:fs'); if(fs.existsSync('/app/python')) process.exit(1); require('koa'); require('@google-cloud/storage'); require('pg')"
+          docker run -d --name lifecycle-check --network=none "$image"
+          for attempt in $(seq 1 30); do
+            if docker exec lifecycle-check node -e "fetch('http://127.0.0.1:8080/api/lifecycle/wake').then(r=>process.exit(r.status===410?0:1))"; then break; fi
+            sleep 1
+          done
+          docker exec lifecycle-check node -e "fetch('http://127.0.0.1:8080/api/lifecycle/wake').then(r=>process.exit(r.status===410?0:1))"
+          docker rm -f lifecycle-check
       - name: Publish only images that passed resource and functional checks
         run: |
-          docker image inspect "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" "gcr.io/$PROJECT_ID/chatrag-indexer:$GITHUB_SHA" --format='IMAGE_SIZE {{.RepoTags}} {{.Size}}'
+          docker image inspect "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" "gcr.io/$PROJECT_ID/chatrag-indexer:$GITHUB_SHA" "gcr.io/$PROJECT_ID/chatrag-lifecycle:$GITHUB_SHA" --format='IMAGE_SIZE {{.RepoTags}} {{.Size}}'
           docker push "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA"
           docker push "gcr.io/$PROJECT_ID/chatrag-indexer:$GITHUB_SHA"
+          docker push "gcr.io/$PROJECT_ID/chatrag-lifecycle:$GITHUB_SHA"
