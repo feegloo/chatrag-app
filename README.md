@@ -32,6 +32,8 @@ Open `http://localhost:5173`. The backend listens on port 3000.
 
 Firebase Hosting serves the frontend. Cloud Run hosts the API and wake/idle controller. An on-demand Cloud Run Job indexes files into Cloud SQL PostgreSQL. GCS stores uploaded files and generated assets.
 
+Cloud Scheduler sends `POST https://chatrag.app/api/wake` daily at **17:50 Europe/Warsaw**, using the same wake endpoint as the homepage. Normal inactivity-based shutdown remains enabled.
+
 - [Architecture](ARCHITECTURE.md)
 - [Google Cloud deployment](infra/cloudrun/README.md)
 - [Runtime images and validation](docs/architecture/runtime-profiles.md)

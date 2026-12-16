@@ -1,0 +1,28 @@
+name: Configure GCP daily ChatRAG wake
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/configure-daily-wake.yml'
+      - '.github/scripts/configure-daily-wake.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+jobs:
+  configure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: python3 .github/scripts/configure-daily-wake.py
