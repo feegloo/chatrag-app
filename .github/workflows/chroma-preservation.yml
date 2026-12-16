@@ -21,4 +21,6 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
       - uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: beta
       - run: python3 .github/scripts/legacy-chroma-cloud.py

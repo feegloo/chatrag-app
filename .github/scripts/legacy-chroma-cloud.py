@@ -22,8 +22,8 @@ def safe_cloud(key,tenant,database):
  return result
 
 report={}
-services=gc('run','services','list','--region='+region)
-report['services']=[{'name':s['metadata']['name'],'ready':s.get('status',{}).get('conditions',[{}])[0].get('status'),
+services=gc('run','services','list')
+report['services']=[{'name':s['metadata']['name'],'region':s['metadata'].get('labels',{}).get('cloud.googleapis.com/location'),'ready':s.get('status',{}).get('conditions',[{}])[0].get('status'),
  'images':[c.get('image') for c in s.get('spec',{}).get('template',{}).get('spec',{}).get('containers',[])],
  'vector_backend':next((e.get('value') for c in s.get('spec',{}).get('template',{}).get('spec',{}).get('containers',[]) for e in c.get('env',[]) if e['name']=='VECTOR_BACKEND'),None)} for s in services] if isinstance(services,list) else services
 pools=gc('beta','run','worker-pools','list','--region='+region)
