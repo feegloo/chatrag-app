@@ -39,7 +39,11 @@ if [[ "${ON_DEMAND_INDEXING:-false}" == "true" ]]; then
 fi
 # Keep the API modest; large PDF work runs in its separate on-demand job.
 SERVICE_CPU="${SERVICE_CPU:-1}"
-SERVICE_MEMORY="${SERVICE_MEMORY:-1Gi}"
+if [[ "$RUNTIME_ROLE" == "api" ]]; then
+  SERVICE_MEMORY="${SERVICE_MEMORY:-768Mi}"
+else
+  SERVICE_MEMORY="${SERVICE_MEMORY:-1Gi}"
+fi
 INDEX_CPU="${INDEX_CPU:-1}"
 INDEX_MEMORY="${INDEX_MEMORY:-2Gi}"
 

@@ -1,0 +1,77 @@
+name: Deploy lean API and isolated indexer
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/lean-deploy.yml']
+  workflow_dispatch:
+    inputs:
+      verified_build_sha:
+        description: Commit whose split images passed the lean-runtime workflow
+        required: false
+        default: e95cdf985d02d5853e15e6d1f3f9d53c1fedae09
+permissions:
+  contents: read
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      VERIFIED_BUILD_SHA: ${{ inputs.verified_build_sha || 'e95cdf985d02d5853e15e6d1f3f9d53c1fedae09' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify unchanged Python image and corrected additional-file dispatch
+        run: |
+          git diff --exit-code "$VERIFIED_BUILD_SHA" HEAD -- python/src python/requirements-api.txt python/requirements-indexer.txt Dockerfile.api python/Dockerfile.indexer
+          npm --prefix backend ci --no-audit --no-fund
+          npm --prefix backend run lint
+          npm --prefix backend test
+          npm --prefix backend run build
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: docker/setup-buildx-action@v3
+      - name: Patch the validated API image with the tested upload dispatch
+        run: |
+          gcloud auth configure-docker gcr.io --quiet
+          base="gcr.io/$PROJECT_ID/chatrag-api:$VERIFIED_BUILD_SHA"
+          docker pull "$base"
+          patch="$RUNNER_TEMP/lean-patch"
+          mkdir -p "$patch/backend"
+          cp -R backend/dist "$patch/backend/"
+          cat > "$RUNNER_TEMP/Dockerfile.lean-patch" <<'DOCKER'
+          ARG BASE_IMAGE
+          FROM ${BASE_IMAGE}
+          COPY backend/dist /app/backend/dist
+          DOCKER
+          docker buildx build --platform linux/amd64 --file "$RUNNER_TEMP/Dockerfile.lean-patch" --build-arg "BASE_IMAGE=$base" --tag "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" --load "$patch"
+      - name: Verify final API container and both resident servers
+        run: |
+          image="gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA"
+          docker run --rm --cpus=1 --memory=768m --memory-swap=768m --network=none \
+            -e SENTRY_DSN= -v "$PWD/python/tests:/checks:ro" \
+            --entrypoint /app/python/.venv/bin/python "$image" -m unittest discover -s /checks -p test_runtime_profiles.py -v
+          docker run -d --name lean-startup --cpus=1 --memory=768m --memory-swap=768m --network=none \
+            -e DATABASE_URL=postgresql://offline:offline@127.0.0.1:1/offline -e OPENAI_API_KEY=offline-test \
+            -e SENTRY_DSN= -e WORKER_MODE=inline "$image"
+          for attempt in $(seq 1 90); do
+            if docker exec lean-startup curl -fsS http://localhost:8080/health; then break; fi
+            sleep 1
+          done
+          docker exec lean-startup curl -fsS http://localhost:8080/health
+          docker exec lean-startup curl -fsS http://localhost:8321/health
+          docker rm -f lean-startup
+          docker image inspect "$image" --format='LEAN_IMAGE_BYTES={{.Size}}'
+          docker push "$image"
+      - name: Deploy exact revision and preserve database configuration
+        run: python3 .github/scripts/deploy-lean-runtime.py

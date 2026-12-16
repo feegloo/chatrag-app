@@ -495,6 +495,7 @@ conversationsRouter.post(
     const storage = createStorageProvider()
     const namespace = data.conversation.storage_namespace
     const absolutePaths: string[] = []
+    const jobFilePaths: string[] = []
     const uploadedFileNames: string[] = []
     const storedToOriginal: Record<string, string> = {}
 
@@ -535,9 +536,15 @@ conversationsRouter.post(
       if (saved.absolutePath) {
         absolutePaths.push(saved.absolutePath)
       }
+      if (config.workerMode === 'cloud_run' && config.storageProvider === 'gcs') {
+        const remotePath = `gs://${config.gcsBucket}/${saved.storageKey}`
+        jobFilePaths.push(saved.absolutePath ? `${saved.absolutePath}|${remotePath}` : remotePath)
+      } else if (saved.absolutePath) {
+        jobFilePaths.push(saved.absolutePath)
+      }
     }
 
-    if (!absolutePaths.length) {
+    if (!jobFilePaths.length) {
       ctx.status = 409
       ctx.body = { error: 'File already uploaded', duplicates }
       return
@@ -545,6 +552,27 @@ conversationsRouter.post(
 
     // Set status to processing while indexing
     await updateConversationStatus(conversationId, 'processing')
+
+    if (config.workerMode === 'cloud_run') {
+      try {
+        await publishIndexingJob({
+          conversationId,
+          collectionName: data.conversation.vector_collection_name,
+          storageNamespace: namespace,
+          filePaths: jobFilePaths,
+          metadata: { uploadedFileNames, storedToOriginal },
+        })
+      } catch (error) {
+        await updateConversationStatus(conversationId, 'failed', 'Could not start indexing')
+        throw error
+      }
+      ctx.body = {
+        conversationId,
+        status: 'processing',
+        ...(duplicates.length ? { duplicates } : {}),
+      }
+      return
+    }
 
     indexConversation({
       conversationId,

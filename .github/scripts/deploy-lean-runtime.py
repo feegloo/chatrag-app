@@ -1,0 +1,51 @@
+"""Deploy validated split images with an exact revision check and rollback."""
+import json
+import os
+import subprocess
+import urllib.request
+from pathlib import Path
+
+project = os.environ['PROJECT_ID']
+region = 'europe-west1'
+def gc(*arguments):
+    process = subprocess.run(['gcloud', *arguments, '--project='+project, '--region='+region, '--format=json', '--quiet'], capture_output=True, text=True)
+    if process.returncode: raise RuntimeError(process.stderr[-1800:])
+    return json.loads(process.stdout or 'null')
+
+service = gc('run','services','describe','chatrag')
+traffic = [t for t in service['status']['traffic'] if t.get('percent',0)>0]
+assert len(traffic)==1 and traffic[0]['percent']==100
+previous = traffic[0]['revisionName']
+job = gc('run','jobs','describe','chatrag-index-on-demand')
+rollback = Path(os.environ['RUNNER_TEMP'])/'index-rollback.json'
+rollback.write_text(json.dumps({'apiVersion':'run.googleapis.com/v1','kind':'Job','metadata':{'name':'chatrag-index-on-demand'},'spec':job['spec']}))
+candidate = 'chatrag-lean-'+os.environ['GITHUB_RUN_ID']
+api_image = 'gcr.io/'+project+'/chatrag-api:'+os.environ['GITHUB_SHA']
+index_image = 'gcr.io/'+project+'/chatrag-indexer:'+os.environ['VERIFIED_BUILD_SHA']
+try:
+    gc('run','jobs','update','chatrag-index-on-demand','--image='+index_image,'--update-env-vars=CHATRAG_RUNTIME_ROLE=indexer','--cpu=1','--memory=2Gi','--task-timeout=30m')
+    gc('run','services','update','chatrag','--image='+api_image,'--cpu=1','--memory=768Mi','--min-instances=0','--max-instances=1','--update-env-vars=CHATRAG_RUNTIME_ROLE=api','--revision-suffix=lean-'+os.environ['GITHUB_RUN_ID'],'--no-traffic','--tag=lean-check')
+    revision = gc('run','revisions','describe',candidate)
+    assert any(c['type']=='Ready' and c['status']=='True' for c in revision['status']['conditions'])
+    container = revision['spec']['containers'][0]
+    settings = {e['name']:e.get('value') for e in container.get('env',[])}
+    assert settings.get('CHROMA_MODE')=='postgres'
+    assert settings.get('WORKER_MODE')=='cloud_run'
+    assert settings.get('CHATRAG_RUNTIME_ROLE')=='api'
+    assert 'chatrag-api@sha256:' in container['image']
+    state = gc('run','services','describe','chatrag')
+    tagged = next(t for t in state['status']['traffic'] if t.get('tag')=='lean-check')
+    assert tagged['revisionName']==candidate
+    with urllib.request.urlopen(tagged['url']+'/health',timeout=60) as response:
+        assert response.status==200 and json.load(response).get('ok') is True
+    gc('run','services','update-traffic','chatrag','--to-revisions='+candidate+'=100')
+    gc('run','services','update-traffic','chatrag','--remove-tags=lean-check')
+    state = gc('run','services','describe','chatrag')
+    assert any(t.get('revisionName')==candidate and t.get('percent')==100 for t in state['status']['traffic'])
+    print('LEAN_DEPLOY_VERIFIED='+json.dumps({'revision':candidate,'api_limits':container['resources']['limits'],'vector_backend':settings['CHROMA_MODE'],'traffic':100,'health':200,'index_image':index_image,'sql_configuration_changed':False}))
+except Exception:
+    gc('run','services','update-traffic','chatrag','--to-revisions='+previous+'=100','--remove-tags=lean-check')
+    gc('run','jobs','replace',str(rollback))
+    raise
+finally:
+    rollback.unlink(missing_ok=True)
