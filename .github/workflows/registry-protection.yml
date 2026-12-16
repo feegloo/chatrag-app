@@ -1,5 +1,8 @@
 name: Protect deployed images and two latest releases
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/registry-protection.yml']
   workflow_dispatch:
   workflow_run:
     workflows:
@@ -19,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   protect:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -35,3 +38,9 @@ jobs:
         with:
           install_components: beta
       - run: python3 .github/scripts/registry-retention.py --protect-only
+      - name: Verify resource limits and cleanup preview
+        run: |
+          gcloud run services describe chatrag --project="$PROJECT_ID" --region=europe-west1 --format='json(status.traffic,spec.template.spec.containers[0].resources,spec.template.metadata.annotations)'
+          gcloud run jobs describe chatrag-index-on-demand --project="$PROJECT_ID" --region=europe-west1 --format='json(spec.template.spec.template.spec.containers[0].resources,spec.template.spec.template.spec.timeoutSeconds)'
+          gcloud artifacts repositories describe gcr.io --project="$PROJECT_ID" --location=us --format='json(cleanupPolicies,cleanupPolicyDryRun,sizeBytes)'
+          gcloud artifacts repositories describe cloud-run-source-deploy --project="$PROJECT_ID" --location=europe-west1 --format='json(cleanupPolicies,cleanupPolicyDryRun,sizeBytes)'

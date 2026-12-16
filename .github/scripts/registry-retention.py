@@ -27,11 +27,14 @@ references = {}
 repositories = [('us', 'gcr.io'), ('europe-west1', 'cloud-run-source-deploy')]
 subprocess.run(['gcloud','auth','configure-docker','us-docker.pkg.dev,europe-west1-docker.pkg.dev','--quiet'], check=True, capture_output=True)
 recent_releases = []
+resolved_tags = {}
 for location, repository in repositories:
     inventory = gc('artifacts','docker','images','list',location+'-docker.pkg.dev/'+project+'/'+repository,'--include-tags','--limit=10000')
     packages = {}
     for image in inventory:
         packages.setdefault(image['package'], []).append(image)
+        for tag in image.get('tags', []):
+            resolved_tags[image['package']+':'+tag.rsplit(':', 1)[-1]] = image['version']
     for package, images in packages.items():
         children = set()
         count = 0
@@ -75,11 +78,14 @@ for i, container in enumerate(pool['spec']['template']['spec']['containers']):
 for tag, image in sorted(references.items()) + recent_releases:
     if image.startswith('gcr.io/'+project+'/'):
         image = image.replace('gcr.io/'+project+'/', 'us-docker.pkg.dev/'+project+'/gcr.io/', 1)
-    if not any(image.startswith(host+'/'+project+'/') for host in ('us-docker.pkg.dev', 'europe-west1-docker.pkg.dev')):
-        raise RuntimeError('Unexpected image registry; refusing to alter cleanup policies')
+    affected = ('us-docker.pkg.dev/'+project+'/gcr.io/', 'europe-west1-docker.pkg.dev/'+project+'/cloud-run-source-deploy/')
+    if not image.startswith(affected):
+        print('Outside cleanup repositories:', tag)
+        continue
     # Resolve mutable tags before adding deployment protection tags.
-    metadata = gc('artifacts', 'docker', 'images', 'describe', image)
-    digest = metadata['image_summary']['digest']
+    # Inventory lookup avoids an unrelated Container Analysis permission needed
+    # by `docker images describe` on this project.
+    digest = image.split('@', 1)[1] if '@' in image else resolved_tags[image]
     package = image.split('@')[0].rsplit(':', 1)[0] if '@' not in image else image.split('@')[0]
     gc('artifacts', 'docker', 'tags', 'add', package+'@'+digest, package+':'+tag)
     print('Protected', tag, digest)
