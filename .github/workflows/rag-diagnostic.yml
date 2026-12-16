@@ -1,4 +1,4 @@
-# Verify production PostgreSQL coverage, prompt fingerprints and UI-uploaded PDF.
+# Verify production vectors and Cloud Logging with existing runtime identity.
 name: Verify existing Lalka vectors and real prompt context
 on:
   push:

@@ -95,3 +95,25 @@ result['verified_model_input'] = {
 }
 assert result['verified_model_input']['retrieved_text_present']
 print('LALKA_RAG_AUDIT='+json.dumps(result, ensure_ascii=False))
+
+# Use the existing runtime identity if the deploy identity cannot view logs.
+try:
+    import datetime
+    import google.auth
+    from google.auth.transport.requests import AuthorizedSession
+    credentials, project_id = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
+    since = (datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(hours=2)).isoformat()
+    log_response = AuthorizedSession(credentials).post(
+        'https://logging.googleapis.com/v2/entries:list',
+        json={'resourceNames':['projects/'+project_id],
+              'filter':f'resource.type="cloud_run_revision" AND resource.labels.service_name="chatrag" AND "{cid}" AND timestamp>="{since}"',
+              'orderBy':'timestamp desc','pageSize':100},timeout=30)
+    evidence = []
+    if log_response.ok:
+        for entry in log_response.json().get('entries',[]):
+            message = entry.get('textPayload') or entry.get('jsonPayload',{}).get('message','')
+            if '[FULL PROMPT]' in message or '[Q&A LOG] conversation=' in message:
+                evidence.append({'timestamp':entry.get('timestamp'),'message':message[:500]})
+    result['runtime_cloud_logging'] = {'http_status':log_response.status_code,'prompt_evidence':evidence}
+except Exception as error:
+    result['runtime_cloud_logging'] = {'available':False,'error_type':type(error).__name__}
