@@ -76,7 +76,7 @@ def changed_areas_since(repo: Path, base_sha: str) -> set[str]:
     """Top-level folders touched between ``base_sha`` and HEAD."""
     out = git(repo, "diff", "--name-only", f"{base_sha}..HEAD", check=False)
     areas = {line.split("/", 1)[0] for line in out.splitlines() if line}
-    return areas & {"frontend", "backend", "python", "ralph", "infra", "cloud-function"}
+    return areas & {"frontend", "backend", "python", "ralph", "infra"}
 
 
 def working_tree_dirty(repo: Path) -> bool:
