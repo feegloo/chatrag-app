@@ -1,0 +1,21 @@
+# PostgreSQL-backed API: no embedded Chroma/ONNX, document importers or test tools.
+# Chonkie remains for indexing URLs; it is loaded only when a URL is submitted.
+langdetect==1.0.9
+langchain-openai==1.1.14
+openai==2.32.0
+chonkie>=1.6.0
+pymupdf==1.26.7
+pypdf==6.10.2
+Pillow>=10.0.0
+python-dotenv==1.2.2
+fastapi==0.115.9
+uvicorn>=0.34.0
+requests>=2.32.0
+google-cloud-vision>=3.13.0
+sentry-sdk[fastapi]>=2.35.0,<3
+psycopg2-binary>=2.9.0
+opentelemetry-api>=1.28.0
+opentelemetry-sdk>=1.28.0
+opentelemetry-exporter-otlp>=1.28.0
+opentelemetry-instrumentation-fastapi>=0.49b0
+opentelemetry-instrumentation-requests>=0.49b0

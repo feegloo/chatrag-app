@@ -1,9 +1,9 @@
 import { normalizeError } from '../utils/errors.js'
 import Router from '@koa/router'
 import { config } from '../config.js'
-import { Translate } from '@google-cloud/translate/build/src/v2/index.js'
+import type { Translate } from '@google-cloud/translate/build/src/v2/index.js'
 
-const translateClient = new Translate()
+let translateClient: Translate | undefined
 
 export const synthesizeRouter = new Router()
 
@@ -135,6 +135,10 @@ async function translateForCaptions(
   try {
     const options: { from?: string; to: string } = { to: targetLang }
     if (sourceLang) options.from = sourceLang
+    if (!translateClient) {
+      const { Translate } = await import('@google-cloud/translate/build/src/v2/index.js')
+      translateClient ??= new Translate()
+    }
     const [translation] = await translateClient.translate(text, options)
     return Array.isArray(translation) ? translation[0] : translation
   } catch (caught) {

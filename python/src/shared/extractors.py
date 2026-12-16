@@ -15,8 +15,6 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-import docx2txt
-import pandas as pd
 import pymupdf as fitz  # pymupdf – C wrapper around MuPDF, already the fastest option
 from openai import OpenAI
 from PIL import Image
@@ -844,6 +842,8 @@ def extract_pdf_images(pdf_path: Path, output_dir: Path) -> list[dict]:
 
 
 def extract_docx(path: Path) -> str:
+    import docx2txt
+
     result = docx2txt.process(str(path)).strip()
     return _sanitize_text(result)
 
@@ -868,6 +868,8 @@ def extract_pptx(path: Path) -> str:
 
 
 def extract_spreadsheet(path: Path) -> str:
+    import pandas as pd
+
     excel_file = pd.ExcelFile(path)
     sections: list[str] = []
     for sheet_name in excel_file.sheet_names:

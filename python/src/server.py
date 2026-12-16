@@ -90,7 +90,6 @@ _SOCIAL_MEDIA_RE = re.compile(
     r"\b(?:adjust|enhance|ulepsz)\b.{0,30}?\bsocial\b",
     re.IGNORECASE,
 )
-from shared.indexing import index_documents  # noqa: E402
 from shared.logging_utils import configure_safe_logging  # noqa: E402
 from shared.metadata import enrich_metadata_web  # noqa: E402
 from shared.moderation import SexualContentError  # noqa: E402
@@ -103,6 +102,21 @@ from shared.video_gen import build_video_prompt, generate_video  # noqa: E402
 
 configure_safe_logging(logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+def index_documents(**kwargs):
+    """Keep local inline mode available without importing the indexer at boot."""
+    from shared.indexing import index_documents as run_indexing
+
+    return run_indexing(**kwargs)
+
+
+def _require_inline_indexer():
+    if os.getenv("CHATRAG_RUNTIME_ROLE") == "api":
+        raise HTTPException(
+            status_code=503,
+            detail="Document indexing runs in the on-demand indexing job.",
+        )
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
@@ -329,6 +343,7 @@ async def get_collection_count(collection_name: str):
 
 @app.post("/index")
 async def index(req: IndexRequest):
+    _require_inline_indexer()
     try:
         if req.trace_id:
             sentry_sdk.set_tag("trace_id", req.trace_id)
@@ -376,6 +391,7 @@ async def index_stream(req: IndexRequest):
       {"event": "complete", "data": {...}}          – indexing finished
       {"event": "error", "data": {"error": "..."}}  – fatal error
     """
+    _require_inline_indexer()
     from fastapi.responses import StreamingResponse  # noqa: E402
 
     loop = asyncio.get_running_loop()

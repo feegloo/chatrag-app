@@ -30,6 +30,13 @@ PROJECT_ID="${GCP_PROJECT_ID:-}"
 REGION="europe-west1"
 SERVICE_NAME="chatrag"
 IMAGE="gcr.io/${PROJECT_ID}/${SERVICE_NAME}"
+INDEX_IMAGE="gcr.io/${PROJECT_ID}/chatrag-indexer"
+APP_DOCKERFILE="Dockerfile"
+RUNTIME_ROLE="full"
+if [[ "${ON_DEMAND_INDEXING:-false}" == "true" ]]; then
+  APP_DOCKERFILE="Dockerfile.api"
+  RUNTIME_ROLE="api"
+fi
 # Keep the API modest; large PDF work runs in its separate on-demand job.
 SERVICE_CPU="${SERVICE_CPU:-1}"
 SERVICE_MEMORY="${SERVICE_MEMORY:-1Gi}"
@@ -256,6 +263,7 @@ gcloud auth configure-docker --quiet
 # In CI use buildx with GHA layer cache for fast rebuilds; locally use plain docker build.
 if [[ -n "${CI:-}" ]]; then
   docker buildx build \
+    --file "$APP_DOCKERFILE" \
     --cache-from type=gha \
     --cache-to   type=gha,mode=max \
     --build-arg VITE_STRIPE_PUBLISHABLE_KEY="${VITE_STRIPE_PUBLISHABLE_KEY}" \
@@ -269,6 +277,7 @@ if [[ -n "${CI:-}" ]]; then
     -t "${IMAGE}:latest" .
 else
   docker build \
+    --file "$APP_DOCKERFILE" \
     --build-arg VITE_STRIPE_PUBLISHABLE_KEY="${VITE_STRIPE_PUBLISHABLE_KEY}" \
     --build-arg VITE_API_BASE_URL="${VITE_API_BASE_URL}" \
     --build-arg VITE_SENTRY_DSN="${VITE_SENTRY_DSN}" \
@@ -282,6 +291,10 @@ fi
 # ── Step 7: Push to GCR ─────────────────────────────────────────────────────
 info "Step 7/9: Pushing image to Container Registry..."
 docker push "${IMAGE}:latest"
+if [[ "${ON_DEMAND_INDEXING:-false}" == "true" ]]; then
+  docker build -f python/Dockerfile.indexer -t "${INDEX_IMAGE}:latest" python/
+  docker push "${INDEX_IMAGE}:latest"
+fi
 
 # ── Step 8: Deploy to Cloud Run ──────────────────────────────────────────────
 info "Step 8/9: Deploying to Cloud Run..."
@@ -305,7 +318,7 @@ if [[ "${ON_DEMAND_INDEXING:-false}" == "true" ]]; then
   INDEXING_RUN_JOB="projects/${PROJECT_ID}/locations/${REGION}/jobs/chatrag-index-on-demand"
   info "Step 8a/9: Deploying the on-demand indexing job"
   gcloud run jobs deploy chatrag-index-on-demand \
-    --project "$PROJECT_ID" --region "$REGION" --image "${IMAGE}:latest" \
+    --project "$PROJECT_ID" --region "$REGION" --image "${INDEX_IMAGE}:latest" \
     --network default --subnet default --vpc-egress private-ranges-only \
     --memory "$INDEX_MEMORY" --cpu "$INDEX_CPU" --max-retries 1 --task-timeout 30m \
     --command /app/python/.venv/bin/python --args /app/python/src/worker_pubsub.py \
@@ -331,6 +344,7 @@ gcloud run deploy "$SERVICE_NAME" \
   --startup-probe "httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=10,periodSeconds=10,timeoutSeconds=5,failureThreshold=20" \
   --set-env-vars "\
 NODE_ENV=production,\
+CHATRAG_RUNTIME_ROLE=${RUNTIME_ROLE},\
 DATABASE_URL=${DATABASE_URL},\
 CHROMA_MODE=${VECTOR_MODE},\
 ANONYMIZED_TELEMETRY=False,\

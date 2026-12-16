@@ -56,6 +56,46 @@ if mode == 'application':
         from shared.chunkers import split_into_chunks
         text = ('Wokulski i Rzecki rozmawiają o przyszłości sklepu. ' * 50_000)
         measured('largeTextChunking', lambda: len(split_into_chunks('context.txt', text)))
+        if os.getenv('RESOURCE_STRESS') == 'true':
+            from concurrent.futures import ThreadPoolExecutor
+            from langchain_core.messages import AIMessage
+            from langchain_core.runnables import RunnableLambda
+            from shared import rag
+
+            def fake_model(prompt):
+                rendered = str(prompt.to_messages())
+                assert 'STRESS_SOURCE_MARKER' in rendered
+                assert 'STRESS_WIKI_MARKER' in rendered
+                return AIMessage(content='STRESS_OK [1]')
+
+            def traced(*, chain, params, **kwargs):
+                return chain.invoke(params).content, {}
+
+            rag.get_llm = lambda: RunnableLambda(fake_model)
+            rag.traced_llm_call = traced
+            rag.query_chunks = lambda *a, **k: [{'chunk_id':'stress-1','file_name':'book.pdf',
+                'text':'STRESS_SOURCE_MARKER '+('Text from the book. ' * 100),
+                'distance':0.1,'page':25,'section':'Chapter V'}]
+            history = [{'role':'assistant' if i % 2 else 'user',
+                'content':f'Episode {i}: '+('Wokulski i Rzecki rozmawiają o przyszłości sklepu. ' * 550)}
+                for i in range(100)]
+
+            def answer_stress():
+                output = rag.answer_with_citations(collection_name='offline',
+                    conversation_id='offline-stress', question='Kontynuuj opowieść',
+                    chat_history=history, wiki_message='STRESS_WIKI_MARKER '+('Wiedza o postaciach. '*500),
+                    conversation_language_code='pl', conversation_language_name='Polski')
+                assert 'STRESS_OK' in output['answer']
+                return True
+
+            def concurrent_stress():
+                # Account for an upload near Cloud Run's HTTP/1 request limit.
+                upload_buffer = os.urandom(32 * 1024 * 1024)
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    futures = [pool.submit(answer_stress), pool.submit(answer_stress), pool.submit(image_payload)]
+                    return {'results':[f.result() for f in futures], 'uploadBytes':len(upload_buffer)}
+
+            measured('concurrentLongContextAndImages', concurrent_stress)
     finally:
         node.terminate()
         node.wait(timeout=15)

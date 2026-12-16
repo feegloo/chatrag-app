@@ -25,8 +25,20 @@ task.update(maxRetries=0,timeoutSeconds='300')
 container = task['containers'][0]
 container['resources'] = {'limits':{'cpu':'1','memory':'1Gi'}}
 code = base64.b64encode(Path('.github/scripts/audit-lalka-rag.py').read_bytes()).decode()
+object_name = 'verification-results/rag-audit-'+os.environ['GITHUB_RUN_ID']+'.json'
+bootstrap = """import base64,json,os
+from google.cloud import storage
+namespace={}
+try:
+    exec(compile(base64.b64decode(CODE),'<read-only-rag-audit>','exec'),namespace)
+    outcome={'ok':True,'result':namespace.get('result',{})}
+except Exception as error:
+    detail=str(error).replace(os.environ.get('DATABASE_URL','UNUSED'),'[database]')
+    outcome={'ok':False,'errorType':type(error).__name__,'detail':detail[-500:]}
+storage.Client().bucket(os.environ['GCS_BUCKET']).blob(OBJECT).upload_from_string(json.dumps(outcome),content_type='application/json')
+""".replace('CODE', repr(code)).replace('OBJECT',repr(object_name))
 container['command'] = ['/app/python/.venv/bin/python']
-container['args'] = ['-c', "import base64;exec(compile(base64.b64decode('"+code+"'),'<read-only-rag-audit>','exec'))"]
+container['args'] = ['-c', bootstrap]
 container['env'] = [e for e in container.get('env',[]) if e['name'] != 'INDEX_JOB_MANIFEST']
 path = Path(os.environ['RUNNER_TEMP']) / 'rag-audit.json'
 path.write_text(json.dumps(job))
@@ -35,14 +47,12 @@ try:
     execution = gc('run','jobs','execute',name,'--wait')
     execution_name = execution['metadata']['name']
     print('AUDIT_EXECUTION='+execution_name)
-    logs = subprocess.run(['gcloud','logging','read',f'resource.type="cloud_run_job" AND resource.labels.job_name="{name}"','--project='+project,'--freshness=30m','--limit=30','--format=value(textPayload)'], capture_output=True, text=True)
-    if logs.returncode == 0:
-        print(logs.stdout)
-    else:
-        # Job execution logs are also accessible through the Cloud Run CLI.
-        fallback = subprocess.run(['gcloud','beta','run','jobs','executions','logs','read',execution_name,'--project='+project,'--region='+region,'--limit=40'], capture_output=True, text=True)
-        print(fallback.stdout)
-        if fallback.returncode: raise RuntimeError(fallback.stderr[-1000:])
+    bucket = next(e['value'] for e in container['env'] if e['name']=='GCS_BUCKET')
+    read = subprocess.run(['gcloud','storage','cat','gs://'+bucket+'/'+object_name], capture_output=True, text=True, check=True)
+    outcome = json.loads(read.stdout)
+    print('LALKA_RAG_AUDIT='+json.dumps(outcome,ensure_ascii=False))
+    subprocess.run(['gcloud','storage','rm','gs://'+bucket+'/'+object_name,'--quiet'], capture_output=True, check=True)
+    if not outcome['ok']: raise RuntimeError(outcome['errorType']+': '+outcome['detail'])
 finally:
     gc('run','jobs','delete',name)
     path.unlink(missing_ok=True)

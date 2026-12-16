@@ -4,19 +4,20 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 # Disable chromadb's posthog telemetry before importing —
 # avoids "capture() takes 1 positional argument but 3 were given" errors
 # caused by posthog API incompatibility.
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 
-import chromadb
 import sentry_sdk
-from chromadb.config import Settings as ChromaSettings
 from openai import OpenAI
 
-from .chunkers import Chunk
 from .config import get_settings
+
+if TYPE_CHECKING:
+    from .chunkers import Chunk
 
 logger = logging.getLogger(__name__)
 
@@ -62,13 +63,19 @@ def get_client():
 
     settings = get_settings()
 
-    no_telemetry = ChromaSettings(anonymized_telemetry=False)
-
     if settings.chroma_mode == "postgres":
         from .postgres_vectors import PostgresVectorClient
 
         _chroma_client = PostgresVectorClient(settings.database_url)
-    elif settings.chroma_mode == "cloud":
+        return _chroma_client
+
+    # Optional local/cloud Chroma support must not load its embedded database,
+    # ONNX runtime and telemetry stack in the PostgreSQL production runtime.
+    import chromadb
+    from chromadb.config import Settings as ChromaSettings
+
+    no_telemetry = ChromaSettings(anonymized_telemetry=False)
+    if settings.chroma_mode == "cloud":
         _chroma_client = chromadb.CloudClient(
             api_key=settings.chroma_api_key,
             tenant=settings.chroma_tenant,

@@ -18,5 +18,10 @@ for i in $(seq 1 60); do
   sleep 1
 done
 
+if ! curl -sf http://localhost:8321/health >/dev/null 2>&1; then
+  echo "[entrypoint] Python RAG server did not become ready" >&2
+  exit 1
+fi
+
 echo "[entrypoint] Starting Node.js backend..."
 exec node dist/index.js

@@ -1,0 +1,12 @@
+# Ephemeral PostgreSQL indexer. Build with the python/ directory as context.
+FROM python:3.12-slim
+WORKDIR /app/python
+ENV TIKTOKEN_CACHE_DIR=/app/tiktoken-cache
+COPY requirements-api.txt requirements-indexer.txt ./
+RUN python -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements-indexer.txt
+RUN .venv/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+COPY src/ ./src/
+RUN mkdir -p /app/storage /app/logs
+ENV CHATRAG_RUNTIME_ROLE=indexer CHROMA_MODE=postgres STORAGE_PROVIDER=gcs \
+    STORAGE_ROOT=/app/storage LOGS_ROOT=/app/logs OTEL_ENABLED=false OTEL_SDK_DISABLED=true
+CMD ["/app/python/.venv/bin/python", "/app/python/src/worker_pubsub.py"]

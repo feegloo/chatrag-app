@@ -20,7 +20,7 @@
  * touching another table.
  */
 
-import { PubSub, type Topic } from '@google-cloud/pubsub'
+import type { PubSub, Topic } from '@google-cloud/pubsub'
 import { Storage } from '@google-cloud/storage'
 import { config } from './config.js'
 import { query } from './db.js'
@@ -52,10 +52,13 @@ export class PubSubNotConfigured extends Error {
 let _client: PubSub | null = null
 let _topic: Topic | null = null
 
-function getTopic(): Topic {
+async function getTopic(): Promise<Topic> {
   const topicName = config.pubsubTopic
   if (!topicName) throw new PubSubNotConfigured()
-  if (!_client) _client = new PubSub({ projectId: config.gcpProjectId || undefined })
+  if (!_client) {
+    const { PubSub } = await import('@google-cloud/pubsub')
+    _client ??= new PubSub({ projectId: config.gcpProjectId || undefined })
+  }
   if (!_topic) _topic = _client.topic(topicName)
   return _topic
 }
@@ -110,7 +113,7 @@ export async function publishIndexingJob(
     if (!response.ok) throw new Error(`Could not start indexing job (${response.status})`)
     return payload.jobId
   }
-  return getTopic().publishMessage({ data })
+  return (await getTopic()).publishMessage({ data })
 }
 
 /**
