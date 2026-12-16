@@ -24,6 +24,35 @@ def gc(*arguments):
     return json.loads(process.stdout or 'null')
 
 references = {}
+repositories = [('us', 'gcr.io'), ('europe-west1', 'cloud-run-source-deploy')]
+subprocess.run(['gcloud','auth','configure-docker','us-docker.pkg.dev,europe-west1-docker.pkg.dev','--quiet'], check=True, capture_output=True)
+recent_releases = []
+for location, repository in repositories:
+    inventory = gc('artifacts','docker','images','list',location+'-docker.pkg.dev/'+project+'/'+repository,'--include-tags','--limit=10000')
+    packages = {}
+    for image in inventory:
+        packages.setdefault(image['package'], []).append(image)
+    for package, images in packages.items():
+        children = set()
+        count = 0
+        for image in sorted(images, key=lambda image:image['createTime'], reverse=True):
+            digest = image['version']
+            metadata = image.get('metadata', {})
+            media_type = metadata.get('mediaType', '')
+            if digest in children:
+                continue
+            is_index = 'index' in media_type or 'manifest.list' in media_type
+            size = metadata.get('imageSizeBytes')
+            # BuildKit attestations are separate tiny manifests, not releases.
+            if not is_index and (not str(size).isdigit() or int(size) < 100_000):
+                continue
+            if is_index:
+                process = subprocess.run(['docker','buildx','imagetools','inspect','--raw',package+'@'+digest], capture_output=True, text=True, check=True)
+                children.update(child['digest'] for child in json.loads(process.stdout).get('manifests', []))
+            recent_releases.append((f'deployed-release-{count}', package+'@'+digest))
+            count += 1
+            if count == 2:
+                break
 services = gc('run', 'services', 'list', '--platform=managed')
 for service in services:
     name = service['metadata']['name']
@@ -43,7 +72,7 @@ pool = gc('beta', 'run', 'worker-pools', 'describe', 'chatrag-worker', '--region
 for i, container in enumerate(pool['spec']['template']['spec']['containers']):
     references[f'deployed-worker-pool-chatrag-{i}'] = container['image']
 
-for tag, image in sorted(references.items()):
+for tag, image in sorted(references.items()) + recent_releases:
     if image.startswith('gcr.io/'+project+'/'):
         image = image.replace('gcr.io/'+project+'/', 'us-docker.pkg.dev/'+project+'/gcr.io/', 1)
     if not any(image.startswith(host+'/'+project+'/') for host in ('us-docker.pkg.dev', 'europe-west1-docker.pkg.dev')):
@@ -67,7 +96,7 @@ policies = [
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / 'policies.json'
     path.write_text(json.dumps(policies))
-    for location, repository in [('us', 'gcr.io'), ('europe-west1', 'cloud-run-source-deploy')]:
+    for location, repository in repositories:
         gc('artifacts', 'repositories', 'set-cleanup-policies', repository, '--location='+location, '--policy='+str(path), '--no-dry-run' if args.apply else '--dry-run')
         current = gc('artifacts', 'repositories', 'describe', repository, '--location='+location)
         print(json.dumps({key:current.get(key) for key in ('name','sizeBytes','cleanupPolicies','cleanupPolicyDryRun')}))

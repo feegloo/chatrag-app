@@ -1,0 +1,37 @@
+name: Protect deployed images and two latest releases
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows:
+      - Deploy to GCP Cloud Run
+      - Apply validated ChatRAG runtime resource savings
+      - Deploy message editing through conversation token links
+      - Deploy lint fixes and restore the L2 retrieval contract
+      - Deploy character image continuity and repair Lalka metadata
+      - Restore strong authorial style instructions
+      - Review bilingual prompts and verify Polish Lalka context
+      - Scale model context and verify wiki with three images
+    types: [completed]
+permissions:
+  contents: read
+concurrency:
+  group: chatrag-runtime-production
+  cancel-in-progress: false
+jobs:
+  protect:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: beta
+      - run: python3 .github/scripts/registry-retention.py --protect-only
