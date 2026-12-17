@@ -43,6 +43,7 @@ import { insertGeneratedImage, getGeneratedImageById } from '../repositories/gen
 import { restoreIndexingArtifacts, uploadLocalFileToGcs, downloadFromGcs } from '../storage/gcs-storage.js'
 import { getRequestId, startHeartbeat } from '../middleware/requestId.js'
 import { resolveConversationLanguage } from '../utils/conversation-language.js'
+import { promptFiles, publicOrigin } from '../utils/file-urls.js'
 
 const askSchema = z.object({
   conversationId: z.string().regex(SHORT_ID_RE),
@@ -128,6 +129,9 @@ askRouter.post('/ask', async (ctx) => {
   for (const f of data.files) {
     if (f.metadata_json) fileMetadata[f.original_name] = f.metadata_json
   }
+  // Exact public links for the prompt: built from original names, which is what
+  // /api/storage resolves (the hashed stored name returns 404 there).
+  const uploadedFiles = promptFiles(data.files, conversationId, publicOrigin(ctx.request))
 
   logger.info(
     { conversationId, questionLen: question.length, imageFiles: imageFilePaths.length, metadataKeys: Object.keys(fileMetadata) },
@@ -225,6 +229,7 @@ askRouter.post('/ask', async (ctx) => {
           welcomeMessages,
           imageFilePaths: imageFilePaths.length ? imageFilePaths : undefined,
           fileMetadata: Object.keys(fileMetadata).length ? fileMetadata : undefined,
+          uploadedFiles: uploadedFiles.length ? uploadedFiles : undefined,
           storageDir,
           previousSuggestedQuestions: previousSuggestedQuestions.length
             ? previousSuggestedQuestions

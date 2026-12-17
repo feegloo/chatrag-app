@@ -424,6 +424,11 @@ def _canonical(text: str) -> str:
     )
 
 
+def canonical_text(text: str) -> str:
+    """Letters and digits only, NFKC + case-folded: compares texts that differ in layout."""
+    return _canonical(text)
+
+
 def chapter_page_text(chapter: ChapterInfo, page: int) -> str:
     match = re.search(rf"^# Page {page}\n(.*?)(?=^# Page \d+\n|\Z)", chapter.text, re.M | re.S)
     return match[1] if match else ""

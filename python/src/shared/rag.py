@@ -10,6 +10,8 @@ from typing import Any
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 
+from .answer_context import build_answer_data, metadata_fields
+from .answer_context import trim_to_budget as _trim_answer_data_to_budget
 from .chapter_context import extract_chapter_context
 from .config import get_settings, uses_gpt_62
 from .context_budget import format_chat_history as _format_chat_history
@@ -18,7 +20,6 @@ from .context_budget import trim_prompt_to_budget as _trim_prompt_to_budget
 from .lang_detect import detect_language as _detect_language
 from .languages import LANG_NAMES as _LANG_NAMES
 from .llm_instrument import traced_llm_call
-from .prompts.assistant import ANSWER_PROMPT_EN as ANSWER_PROMPT
 from .prompts.assistant import get_answer_prompt
 from .prompts.key_facts import KEY_FACTS_PROMPT
 from .prompts.professor import PROFESSOR_PROMPT
@@ -659,52 +660,14 @@ def _extract_chapter_context(storage_dir: str | None, rows: list[dict]) -> str:
 
 
 def _format_exif_for_prompt(file_metadata: dict[str, dict] | None) -> str:
-    """Format EXIF metadata for all files into a prompt section."""
+    """Format EXIF metadata for all files into a prompt section (key-facts/professor prompts)."""
     if not file_metadata:
         return "(no file metadata available)"
     parts = []
     for filename, meta in file_metadata.items():
         if not meta:
             continue
-        file_type = meta.get("file_type", "")
-        fields: list[tuple[str, Any]] = []
-        if file_type == "image":
-            camera_parts = [meta.get("camera_make", ""), meta.get("camera_model", "")]
-            camera = " ".join(p for p in camera_parts if p).strip() or None
-            fields = [
-                ("Camera", camera),
-                ("Date taken", meta.get("date_taken")),
-                (
-                    "Dimensions",
-                    f"{meta.get('image_width')}x{meta.get('image_height')}"
-                    if meta.get("image_width")
-                    else None,
-                ),
-                ("ISO", meta.get("iso")),
-                ("Exposure", meta.get("exposure_time")),
-                ("F-number", meta.get("f_number")),
-                ("Focal length", meta.get("focal_length")),
-                ("Lens", meta.get("lens_model")),
-                (
-                    "GPS",
-                    f"{meta.get('gps_latitude')}, {meta.get('gps_longitude')}"
-                    if meta.get("gps_latitude")
-                    else None,
-                ),
-                ("Software", meta.get("software")),
-                ("Copyright", meta.get("copyright")),
-                ("Artist", meta.get("artist")),
-            ]
-        else:
-            # PDF or other file metadata
-            fields = [
-                ("Title", meta.get("title")),
-                ("Author", meta.get("author")),
-                ("Subject", meta.get("subject")),
-                ("Created", meta.get("creation_date")),
-                ("Pages", meta.get("page_count")),
-            ]
-        line_parts = [f"{label}: {value}" for label, value in fields if value]
+        line_parts = [f"{label}: {value}" for label, value in metadata_fields(meta) if value]
         if line_parts:
             parts.append(f"[{filename}] " + " | ".join(line_parts))
     return "\n".join(parts) if parts else "(no file metadata available)"
@@ -752,6 +715,112 @@ def _extract_source_language(
     return "unknown (not detected)"
 
 
+_FIRST_REPLY_NO_FILES = (
+    "== FIRST REPLY - NO FILES UPLOADED ==\n"
+    "The user has NOT uploaded any files. This is their very first message and there is "
+    "no document context at all - Sections 1-4 above are empty.\n"
+    "MANDATORY: You MUST include [upload] exactly once, inline within a sentence, "
+    "somewhere in your reply - to invite the user to share relevant files.\n"
+    "Do NOT skip this. Do NOT put [upload] on its own line or as a heading.\n\n"
+)
+_GENERAL_CHAT_NO_FILES = (
+    "== NO FILES UPLOADED - GENERAL CHAT MODE ==\n"
+    "The user has NOT uploaded any files. Sections 1-4 above are empty.\n"
+    "Answer from your own general knowledge as you would in a standard chat assistant - "
+    "you can answer questions, explain concepts, brainstorm, and help with any topic "
+    "without requiring documents.\n"
+    "Do NOT fabricate document-specific details or pretend context exists.\n"
+    "You MAY suggest [upload] ONCE if the user's question would be meaningfully better "
+    "answered with a specific document they could realistically provide - but ONLY if it "
+    "adds clear, concrete value. NEVER repeat [upload] if it already appeared in a "
+    "previous assistant turn without a new upload since then.\n\n"
+)
+
+
+def _legacy_mode_prompt(
+    *,
+    is_quiz: bool,
+    is_key_facts: bool,
+    question: str,
+    rows: list[dict],
+    storage_dir: str | None,
+    chat_history: list[dict] | None,
+    welcome_messages: list[str] | None,
+    file_metadata: dict[str, dict] | None,
+    previous_suggested_questions: list[str] | None,
+    conversation_id: str,
+    conversation_name: str | None,
+    conversation_language_code: str | None,
+    conversation_language_name: str | None,
+    wiki_message: str | None,
+    user_wiki_message: str | None,
+) -> tuple[ChatPromptTemplate, dict]:
+    """Prompt and variables for the quiz, key-facts (☝️) and professor (🤓) modes.
+
+    These modes keep their own prompts and the flat string context they were
+    written for; ordinary answers use ``shared.answer_context`` instead.
+    """
+    context = build_context(rows)
+    history_str = _format_chat_history(chat_history)
+    welcome_str = _format_welcome_messages(welcome_messages)
+    language = {
+        "conversation_language_code": conversation_language_code or "unknown",
+        "conversation_language_name": conversation_language_name or "Unknown",
+    }
+    if is_quiz:
+        logger.info("🧩 Quiz mode detected, using QUIZ_PROMPT")
+        num_questions = _extract_quiz_question_count(question)
+        logger.info(f"🧩 Quiz question count: {num_questions}")
+        return QUIZ_PROMPT, {
+            "question": question,
+            **language,
+            "context": context,
+            "chat_history": history_str,
+            "welcome_messages": welcome_str,
+            "raw_text": _load_raw_text_legacy(storage_dir) or "(no raw text available)",
+            "page_summaries": _load_page_summaries_legacy(storage_dir)
+            or "(no page summaries available)",
+            "num_questions": num_questions,
+        }
+
+    if is_key_facts:
+        logger.info("☝️ Key facts mode detected, using KEY_FACTS_PROMPT")
+        prompt = KEY_FACTS_PROMPT
+    else:
+        logger.info("🤓 Professor mode detected, using PROFESSOR_PROMPT")
+        prompt = PROFESSOR_PROMPT
+
+    has_no_files = not welcome_messages
+    if has_no_files and not chat_history:
+        no_file_context_instruction = _FIRST_REPLY_NO_FILES
+    elif has_no_files:
+        no_file_context_instruction = _GENERAL_CHAT_NO_FILES
+    else:
+        no_file_context_instruction = ""
+    return prompt, {
+        "question": question,
+        **language,
+        "source_document_language": _extract_source_language(welcome_messages, file_metadata),
+        "context": context,
+        "chat_history": history_str,
+        "welcome_messages": welcome_str,
+        "matched_pages": _extract_matched_pages(storage_dir, rows),
+        "chapter_context": _extract_chapter_context(storage_dir, rows)
+        or "(no chapter structure detected)",
+        "exif_metadata": _format_exif_for_prompt(file_metadata),
+        "conversation_name": conversation_name or "(unnamed conversation)",
+        "conversation_id": conversation_id,
+        "no_file_context_instruction": no_file_context_instruction,
+        "previous_suggested_questions": _format_previous_suggested_questions(
+            previous_suggested_questions, chat_history
+        ),
+        "wiki_message": (wiki_message or "").strip()
+        or "(no internal wiki generated for this conversation)",
+        "user_wiki_message": (user_wiki_message or "").strip()
+        or "(no cross-conversation user wiki available)",
+    }
+
+
 def answer_with_citations(
     collection_name: str,
     conversation_id: str,
@@ -779,6 +848,9 @@ def answer_with_citations(
     # Used to ensure citation numbers are globally consistent across messages:
     # same source keeps its number, new sources continue from the max seen so far.
     previous_citations: list[dict] | None = None,
+    # Uploaded files from the backend: original_name, stored_name and the exact
+    # public URL (/api/storage/<conversation>/<original name>), or url=None.
+    uploaded_files: list[dict] | None = None,
 ) -> dict:
     import sentry_sdk
     from sentry_sdk import logger as sentry_logger
@@ -832,48 +904,13 @@ def answer_with_citations(
         rows = query_chunks(collection_name, conversation_id, question, top_k, max_distance)
         rows = _limit_image_rows(rows)
         logger.info(f"📚 Retrieved {len(rows)} context chunks (max {_MAX_IMAGE_CITATIONS} image chunks)")
-        context = build_context(rows)
-
-        # Extract full page text only for pages referenced by matching chunks
-        matched_pages = _extract_matched_pages(storage_dir, rows)
-
-        # Extract full chapter context for the most relevant chapter
-        chapter_context = _extract_chapter_context(storage_dir, rows)
-
-        # Format EXIF / file metadata for the prompt
-        exif_str = _format_exif_for_prompt(file_metadata)
-
         llm = get_llm()
 
         # Choose prompt based on request type
         is_quiz = _is_quiz_request(question)
         is_key_facts = not is_quiz and _is_key_facts_request(question)
         is_professor = not is_quiz and not is_key_facts and _is_professor_request(question)
-        if is_quiz:
-            logger.info("🧩 Quiz mode detected, using QUIZ_PROMPT")
-            # Quiz still uses the old raw_text + page_summaries variables
-            raw_text = _load_raw_text_legacy(storage_dir)
-            page_summaries = _load_page_summaries_legacy(storage_dir)
-            num_questions = _extract_quiz_question_count(question)
-            logger.info(f"🧩 Quiz question count: {num_questions}")
-        elif is_key_facts:
-            logger.info("☝️ Key facts mode detected, using KEY_FACTS_PROMPT")
-        elif is_professor:
-            logger.info("🤓 Professor mode detected, using PROFESSOR_PROMPT")
 
-        history_str = _format_chat_history(chat_history)
-        welcome_str = _format_welcome_messages(welcome_messages)
-
-        if is_quiz:
-            prompt = QUIZ_PROMPT
-        elif is_key_facts:
-            prompt = KEY_FACTS_PROMPT
-        elif is_professor:
-            prompt = PROFESSOR_PROMPT
-        else:
-            prompt = ANSWER_PROMPT
-
-        # Build the template variables for this invocation
         # When the caller did not supply a language, detect it from the question text.
         # This ensures the LLM sees the correct language for [action:...] label generation
         # even when the frontend does not pass an explicit language parameter.
@@ -883,80 +920,61 @@ def answer_with_citations(
                 conversation_language_code = detected_lang
                 conversation_language_name = _LANG_NAMES.get(detected_lang, detected_lang.upper())
 
-        if not (is_quiz or is_key_facts or is_professor):
-            prompt = get_answer_prompt(conversation_language_code)
-
-        if is_quiz:
-            prompt_vars = {
-                "question": question,
-                "conversation_language_code": conversation_language_code or "unknown",
-                "conversation_language_name": conversation_language_name or "Unknown",
-                "context": context,
-                "chat_history": history_str,
-                "welcome_messages": welcome_str,
-                "raw_text": raw_text or "(no raw text available)",
-                "page_summaries": page_summaries or "(no page summaries available)",
-                "num_questions": num_questions,
-            }
-        else:
-            # Both ANSWER_PROMPT and KEY_FACTS_PROMPT share the same variable set
-            conv_name = conversation_name or "(unnamed conversation)"
-            is_first_message = not chat_history or len(chat_history) == 0
-            has_no_files = not welcome_messages or len(welcome_messages) == 0
-            if is_first_message and has_no_files:
-                no_file_context_instruction = (
-                    "== FIRST REPLY — NO FILES UPLOADED ==\n"
-                    "The user has NOT uploaded any files. This is their very first message and there is "
-                    "no document context at all — Sections 1–4 above are empty.\n"
-                    "MANDATORY: You MUST include [upload] exactly once, inline within a sentence, "
-                    "somewhere in your reply — to invite the user to share relevant files.\n"
-                    "Do NOT skip this. Do NOT put [upload] on its own line or as a heading.\n\n"
-                )
-            elif not is_first_message and has_no_files:
-                no_file_context_instruction = (
-                    "== NO FILES UPLOADED — GENERAL CHAT MODE ==\n"
-                    "The user has NOT uploaded any files. Sections 1–4 above are empty.\n"
-                    "Answer from your own general knowledge as you would in a standard chat assistant — "
-                    "you can answer questions, explain concepts, brainstorm, and help with any topic "
-                    "without requiring documents.\n"
-                    "Do NOT fabricate document-specific details or pretend context exists.\n"
-                    "You MAY suggest [upload] ONCE if the user's question would be meaningfully better "
-                    "answered with a specific document they could realistically provide — but ONLY if it "
-                    "adds clear, concrete value. NEVER repeat [upload] if it already appeared in a "
-                    "previous assistant turn without a new upload since then.\n\n"
-                )
-            else:
-                no_file_context_instruction = ""
-            prompt_vars = {
-                "question": question,
-                "conversation_language_code": conversation_language_code or "unknown",
-                "conversation_language_name": conversation_language_name or "Unknown",
-                "source_document_language": _extract_source_language(welcome_messages, file_metadata),
-                "context": context,
-                "chat_history": history_str,
-                "welcome_messages": welcome_str,
-                "matched_pages": matched_pages,
-                "chapter_context": chapter_context or "(no chapter structure detected)",
-                "exif_metadata": exif_str,
-                "conversation_name": conv_name,
-                "conversation_id": conversation_id,
-                "no_file_context_instruction": no_file_context_instruction,
-                "previous_suggested_questions": _format_previous_suggested_questions(
-                    previous_suggested_questions, chat_history
-                ),
-                "wiki_message": (wiki_message or "").strip()
-                or "(no internal wiki generated for this conversation)",
-                "user_wiki_message": (user_wiki_message or "").strip()
-                or "(no cross-conversation user wiki available)",
-            }
-
-        # Trim context sections if total prompt would exceed the per-request token limit
         image_blocks = []  # Ordinary answers never attach conversation images.
         text_budget = get_context_limits().prompt_tokens
-        prompt_vars = _trim_prompt_to_budget(prompt_vars, prompt, max_tokens=text_budget)
 
-        # Render the full prompt string and log it for debugging
-        rendered_messages = prompt.format_messages(**prompt_vars)
+        if is_quiz or is_key_facts or is_professor:
+            prompt, prompt_vars = _legacy_mode_prompt(
+                is_quiz=is_quiz,
+                is_key_facts=is_key_facts,
+                question=question,
+                rows=rows,
+                storage_dir=storage_dir,
+                chat_history=chat_history,
+                welcome_messages=welcome_messages,
+                file_metadata=file_metadata,
+                previous_suggested_questions=previous_suggested_questions,
+                conversation_id=conversation_id,
+                conversation_name=conversation_name,
+                conversation_language_code=conversation_language_code,
+                conversation_language_name=conversation_language_name,
+                wiki_message=wiki_message,
+                user_wiki_message=user_wiki_message,
+            )
+            prompt_vars = _trim_prompt_to_budget(prompt_vars, prompt, max_tokens=text_budget)
+            rendered_messages = prompt.format_messages(**prompt_vars)
+        else:
+            # Ordinary answers: static system message (shared/prompts/answer_system)
+            # + user message built in Python (shared/prompts/answer_message.py)
+            # from the data assembled by shared/answer_context.py.
+            answer_prompt = get_answer_prompt(conversation_language_code)
+            language_label = (
+                f"{conversation_language_name} ({conversation_language_code})"
+                if conversation_language_code
+                else (conversation_language_name or "unknown")
+            )
+            answer_data = build_answer_data(
+                language=answer_prompt.language,
+                question=question,
+                conversation_name=conversation_name,
+                conversation_language=language_label,
+                source_language=_extract_source_language(welcome_messages, file_metadata),
+                rows=rows,
+                storage_dir=storage_dir,
+                welcome_messages=welcome_messages,
+                wiki_message=wiki_message,
+                user_wiki_message=user_wiki_message,
+                file_metadata=file_metadata,
+                chat_history=chat_history,
+                previous_suggested_questions=previous_suggested_questions,
+                limits=get_context_limits(),
+                uploaded_files=uploaded_files,
+            )
+            answer_data = _trim_answer_data_to_budget(
+                answer_prompt, answer_data, text_budget, answer_prompt.language
+            )
+            rendered_messages = answer_prompt.format_messages(answer_data)
+            prompt_vars = {}
         model_messages = rendered_messages
         chain = ChatPromptTemplate.from_messages(model_messages) | llm
         logger.info("Answer context: wiki_present=%s, images=%s, text_budget=%s",
@@ -993,9 +1011,7 @@ def answer_with_citations(
                 level="info",
             )
 
-        logger.info(
-            f"🔗 Invoking LLM chain (matched_pages={len(matched_pages) if not is_quiz else 'N/A'} chars, exif={len(exif_str) if not is_quiz else 'N/A'} chars)..."
-        )
+        logger.info(f"🔗 Invoking LLM chain ({len(rendered_prompt)} prompt chars)...")
         model_name = getattr(llm, "model", None) or getattr(llm, "model_name", None) or "unknown"
         operation = "rag.quiz" if is_quiz else ("rag.professor" if is_professor else "rag.answer")
         with sentry_sdk.start_span(op="llm.invoke", name=f"LLM {getattr(llm, 'model', 'unknown')}"):

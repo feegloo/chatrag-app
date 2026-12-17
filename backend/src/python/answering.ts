@@ -1,4 +1,5 @@
 import { config } from '../config.js'
+import type { PromptFile } from '../utils/file-urls.js'
 
 export async function answerQuestion(options: {
   conversationId: string
@@ -9,6 +10,12 @@ export async function answerQuestion(options: {
   imageFilePaths?: string[]
   conversationImagePaths?: string[]
   fileMetadata?: Record<string, unknown>
+  /**
+   * Uploaded files with their original name, stored (hashed) name and an
+   * absolute `/api/storage` URL (or null when no public origin is known).
+   * Python uses it to show real file names and links in the answer prompt.
+   */
+  uploadedFiles?: PromptFile[]
   storageDir?: string
   previousSuggestedQuestions?: string[]
   conversationName?: string
@@ -50,6 +57,7 @@ export async function answerQuestion(options: {
       welcome_messages: options.welcomeMessages || [],
       image_file_paths: options.imageFilePaths || null,
       file_metadata: options.fileMetadata || null,
+      uploaded_files: options.uploadedFiles?.length ? options.uploadedFiles : null,
       storage_dir: options.storageDir || null,
       previous_suggested_questions: options.previousSuggestedQuestions || null,
       conversation_name: options.conversationName || null,

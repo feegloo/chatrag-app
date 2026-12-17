@@ -6,8 +6,8 @@ from langchain_core.runnables import RunnableLambda
 
 from shared import describe, rag
 from shared.context_budget import count_tokens
+from shared.prompts.answer_message import TEXTS
 from shared.prompts.assistant import (
-    ANSWER_PROMPT_EN,
     ANSWER_PROMPT_PL,
     ANSWER_SYSTEM_EN,
     ANSWER_SYSTEM_PL,
@@ -21,19 +21,30 @@ def test_polish_prompt_selected(code):
     assert get_answer_prompt(code) is ANSWER_PROMPT_PL
 
 
-def test_language_variants_have_same_context_contract_and_stay_compact():
-    assert ANSWER_PROMPT_PL.input_variables == ANSWER_PROMPT_EN.input_variables
-    assert count_tokens(ANSWER_SYSTEM_PL) < 4500
-    assert count_tokens(ANSWER_SYSTEM_EN) < 3000
+def test_language_variants_share_message_contract_and_cacheable_system():
+    # Both languages define the same user-message labels; the system part is
+    # plain static text, so the provider's prompt cache can reuse it across requests.
+    assert set(TEXTS["pl"]) == set(TEXTS["en"])
+    assert "{{" not in ANSWER_SYSTEM_PL and "{{" not in ANSWER_SYSTEM_EN
+    # Guard against unbounded growth (the full rule set and its examples are intentional).
+    assert count_tokens(ANSWER_SYSTEM_PL) < 20000
+    assert count_tokens(ANSWER_SYSTEM_EN) < 13000
     assert count_tokens(WELCOME_SYSTEM_PL) < 3500
     assert count_tokens(WELCOME_SYSTEM_EN) < 2500
     for system in (ANSWER_SYSTEM_PL, ANSWER_SYSTEM_EN):
-        for marker in ("[action:", "[source:N]", "[poem]", "[quote]", "[upload]", "🎨", "🤓"):
+        for marker in (
+            "[action:", "[source:N]", "[poem]", "[quote]", "[upload]", "🎨", "🤓", "☝️",
+            "|characters:", "#page=N",
+        ):
             assert marker in system
     assert "trzy warstwy" in ANSWER_SYSTEM_PL
     assert "three layers" in ANSWER_SYSTEM_EN
     assert "NEVER repeat" not in ANSWER_SYSTEM_EN
     assert "wewnętrznego rejestru" in ANSWER_SYSTEM_PL
+    # Author examples make "style" concrete: a deceased author (faithful craft)
+    # and a living one (broad traits only).
+    for system in (ANSWER_SYSTEM_PL, ANSWER_SYSTEM_EN):
+        assert "Prus" in system and "Stephen King" in system and "Jack Torrance" in system
 
 
 @pytest.mark.parametrize("language", ["pl", "en"])
@@ -105,15 +116,21 @@ def test_real_txt_upload_goes_through_welcome_then_answer_with_open_branch(
         previous_suggested_questions=[action + " ✏️"],
     )
     messages = captured[-1]
-    assert messages[0].content.startswith("Odpowiadasz" if language == "pl" else "You answer")
+    assert messages[0].content.startswith(
+        "=== 1. ROLA I CEL" if language == "pl" else "=== 1. ROLE AND GOAL"
+    )
     assert (
         ("niewybrany" in messages[0].content.lower())
         if language == "pl"
-        else ("unselected" in messages[0].content)
+        else ("not chosen" in messages[0].content)
     )
     human = messages[1].content
     assert action in human and "chest remains sealed" in human
     assert "bridge was inspected" in human
+    # The user prompt opens and closes the user message.
+    question = "Wróć do pomysłu ze skrzynią" if language == "pl" else "Return to the chest idea"
+    assert human.startswith("=== 7.") and question in human.split("=== 8.")[0]
+    assert human.rstrip().endswith(f"„{question}”" if language == "pl" else f'"{question}"')
 
 
 def test_supplementary_actions_do_not_duplicate_history():
@@ -143,18 +160,68 @@ def test_language_detected_before_ordinary_prompt_selection(monkeypatch):
     rag.answer_with_citations(
         collection_name="local", conversation_id="local", question="Kontynuuj opowieść"
     )
-    assert captured[0][0].content.startswith("Odpowiadasz")
+    assert captured[0][0].content.startswith("=== 1. ROLA I CEL")
 
 
 def test_creative_style_priority_reaches_both_language_system_prompts():
     # Guard the actual compiled prompt, not only an unused rule constant.
-    for system, heading in [(ANSWER_SYSTEM_PL, "STYL AUTORA"),
-                            (ANSWER_SYSTEM_EN, "AUTHORIAL STYLE")]:
+    for system, heading in [(ANSWER_SYSTEM_PL, "Głos autora - zasada nadrzędna"),
+                            (ANSWER_SYSTEM_EN, "The author's voice is the top rule")]:
         assert heading in system
         assert "Prus" in system
-        assert "Stephen King" in system
     assert "w całej scenie" in ANSWER_SYSTEM_PL
     assert "throughout the scene" in ANSWER_SYSTEM_EN
-    assert "autorów żyjących" in ANSWER_SYSTEM_PL
+    assert "autorów żyjących" in ANSWER_SYSTEM_PL.lower()
     assert "living authors" in ANSWER_SYSTEM_EN
+    assert "pastisz" in ANSWER_SYSTEM_PL and "pastiche" in ANSWER_SYSTEM_EN
     assert "open branches" in ANSWER_SYSTEM_EN
+
+
+def test_dashes_are_plain_hyphens_in_prompt_and_dialogue_rule():
+    # Models mirror the prompt's own punctuation, so the prompt never contains an
+    # em dash (U+2014) or en dash (U+2013), not even when naming them in the rule.
+    from shared.prompts.answer_message import TEXTS
+
+    texts = [ANSWER_SYSTEM_PL, ANSWER_SYSTEM_EN, *TEXTS["pl"].values(), *TEXTS["en"].values()]
+    assert not [t for t in texts if "\u2014" in t or "\u2013" in t]
+    assert "U+2014" in ANSWER_SYSTEM_PL and "U+2014" in ANSWER_SYSTEM_EN
+    for system in (ANSWER_SYSTEM_PL, ANSWER_SYSTEM_EN):
+        assert "  - Tu nie można wchodzić." in system  # dialogue example starts with "- "
+
+
+@pytest.mark.parametrize("language", ["pl", "en"])
+def test_section_numbers_and_block_letters_match_the_message(language):
+    """The model navigates by numbers and letters, so they must agree everywhere."""
+    import re
+
+    from shared.prompts.answer_message import build_user_message
+    from shared.prompts.assistant import get_answer_prompt
+
+    prompt = get_answer_prompt(language)
+    system = prompt.system
+    assert [int(n) for n in re.findall(r"^=== (\d+)\. ", system, re.M)] == [1, 2, 3, 4, 5, 6]
+    for ref in re.findall(r"(?:sekcj\w+|sections?) (\d+)", system, re.I):
+        assert 1 <= int(ref) <= 9
+
+    legend = system[system.index("=== 2.") : system.index("=== 3.")]
+    letters = re.findall(r"^([a-j])\) ([^-]+?) - ", legend, re.M)
+    assert [letter for letter, _ in letters] == list("abcdefghij")
+
+    one = {"text": "x"}
+    data = {
+        "user_prompt": "Q", "conversation_language": "Polski", "source_language": "pl",
+        "welcome_message": "w", "wiki": "k", "user_wiki": "u", "image_characters": "c",
+        "fragments": {"items": [{"n": 1, "file_title": "f.pdf", "cosine": "0.50", **one}]},
+        "full_pages": {"items": [{"page": 1, "file_title": "f.pdf", **one}]},
+        "chapter": {"title": "R", "page_range": "1-2", **one},
+        "files": [{"file_title": "f.pdf", "file_type": "PDF"}],
+        "history": {"items": [{"role": "user", **one}]},
+        "previous_actions": {"items": ["[action:A]"]},
+    }
+    human = build_user_message(data, language)
+    assert [int(n) for n in re.findall(r"^=== (\d+)\. ", human, re.M)] == [7, 8, 9]
+    headers = re.findall(r"^== ([a-j])\) (.+?)(?: \(|:| ==)", human, re.M)
+    assert [letter for letter, _ in headers] == list("abcdefghij")
+    for (letter, header), (legend_letter, legend_name) in zip(headers, letters, strict=True):
+        assert letter == legend_letter
+        assert header.lower().startswith(legend_name.split(" (")[0].lower()), (header, legend_name)
