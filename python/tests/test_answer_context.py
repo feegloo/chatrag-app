@@ -37,7 +37,7 @@ def test_language_selects_prompt(code, expected):
 @pytest.mark.parametrize("prompt", [ANSWER_PROMPT_PL, ANSWER_PROMPT_EN])
 def test_system_part_is_plain_static_text(prompt):
     assert "{{" not in prompt.system
-    assert prompt.system.startswith("=== 1.") and "=== 5." in prompt.system
+    assert prompt.system.startswith("=== 1.") and "=== 6." in prompt.system
 
 
 # ── fixtures ─────────────────────────────────────────────────────────────
@@ -264,13 +264,12 @@ def test_user_message_order_links_and_empty_blocks(tmp_path, prompt):
     data = _data(tmp_path, language=prompt.language)
     _, human = (m.content for m in prompt.format_messages(data))
     ending = "reputacji?”" if prompt.language == "pl" else 'reputacji?"'
-    assert human.startswith("=== 6.") and human.rstrip().endswith(ending)
-    pl = prompt.language == "pl"
-    markers = ["=== 6.", "=== 7.", "== Dopasowane" if pl else "== Matched",
-               "== Pełne strony" if pl else "== Full pages", "== Pełny rozdział" if pl else "== Full chapter",
-               "== Plik" if pl else "== File", "== Wiki ==", "=== 8."]
+    assert human.startswith("=== 7.") and human.rstrip().endswith(ending)
+    markers = ["=== 7.", "=== 8.", "== a) Welcome", "== b) Wiki", "== c) ", "== d) ", "== e) ",
+               "== f) ", "== j) ", "=== 9."]
     order = [human.index(marker) for marker in markers]
-    assert order == sorted(order)  # prompt, then fragments, pages, chapter, file, the rest
+    # prompt, overview (welcome, wiki), fragments, pages, chapter, file, conversation, prompt
+    assert order == sorted(order)
     assert "== Mapa wiedzy" not in human and "== User knowledge" not in human
     assert "[source:1] Lalka prus.pdf" in human and "cosine similarity 0.58" in human
     assert human.count(URL) == 1 and "#page=" not in human and STORED not in human
@@ -284,4 +283,4 @@ def test_user_message_inserts_values_verbatim():
     human = build_user_message(
         {"user_prompt": value, "conversation_language": "English", "source_language": "en"}, "en"
     )
-    assert human.count(value) == 2 and "=== 7. CONTEXT ===" in human
+    assert human.count(value) == 2 and "=== 8. CONTEXT ===" in human

@@ -1,4 +1,4 @@
-"""User message of the answer prompt (sections 6-8), assembled in Python.
+"""User message of the answer prompt (sections 7-9), assembled in Python.
 
 The system part (sections 1-5) is static text in ``answer_system/{pl,en}.txt``;
 this module renders the dynamic part from the dict built by
@@ -12,9 +12,9 @@ from collections.abc import Iterable
 
 TEXTS: dict[str, dict[str, str]] = {
     "pl": {
-        "task": "=== 6. ZADANIE ===",
-        "context": "=== 7. KONTEKST ===",
-        "start": "=== 8. START ===",
+        "task": "=== 7. ZADANIE ===",
+        "context": "=== 8. KONTEKST ===",
+        "start": "=== 9. START ===",
         "prompt": "Prompt użytkownika: „{q}”",
         "languages": "Język rozmowy: {conversation} · język materiału: {source}",
         "conversation_name": "Rozmowa: {name}",
@@ -26,46 +26,33 @@ TEXTS: dict[str, dict[str, str]] = {
             "Rozmowa nie ma plików: odpowiadaj z wiedzy ogólnej jak zwykły asystent i nie udawaj "
             "kontekstu dokumentów; [upload] tylko na zasadach z sekcji 4."
         ),
-        "file": "== Plik: {title} ==",
+        "file": "== f) Plik: {title} ==",
         "author": "Autor: {value}",
         "type": "typ: {value}",
         "pages": "stron: {value}",
         "link": "Link: {value}",
         "metadata": "Metadane: {value}",
         "more_files": "[… i jeszcze plików: {n}]",
-        "image_characters": "== Postacie na obrazach ==",
-        "welcome": "== Welcome message ==",
-        "wiki": "== Wiki ==",
+        "image_characters": "== h) Postacie na obrazach ==",
+        "welcome": "== a) Welcome message ==",
+        "wiki": "== b) Wiki ==",
         "wiki_truncated": "[ucięte - dalszej części wiki nie znasz]",
-        "user_wiki": "== Mapa wiedzy użytkownika ==",
-        "chapter": "== Pełny rozdział: {title} (s. {pages}) ==",
+        "user_wiki": "== g) Mapa wiedzy użytkownika ==",
+        "chapter": "== e) Pełny rozdział: {title} (s. {pages}) ==",
         "chapter_truncated_after": "[ucięte po s. {page} - dalszej części rozdziału nie znasz]",
         "chapter_truncated_inside": "[ucięte w trakcie s. {page} - dalszej części rozdziału nie znasz]",
-        "full_pages": "== Pełne strony z fragmentami ==",
+        "full_pages": "== d) Pełne strony z fragmentami ==",
         "page_label": "[{file}, s. {page}]",
-        "fragments": "== Dopasowane fragmenty (od najlepszego) ==",
+        "fragments": "== c) Dopasowane fragmenty (od najlepszego) ==",
         "fragment_page": "s. {page}",
         "in_chapter": "w rozdziale",
-        "history": "== Historia rozmowy ==",
-        "previous_actions": "== Wcześniejsze akcje ==",
-        "checklist": (
-            "Zanim wyślesz odpowiedź, sprawdź:\n"
-            "- język: cała odpowiedź i wszystkie etykiety są w języku: {conversation};\n"
-            "- głos: brzmi jak autor materiału, nie jak asystent, i zaczyna się od treści;\n"
-            "- precyzja: fakty, nazwy i liczby pochodzą z kontekstu, wiedza ogólna jest "
-            "zasygnalizowana, nie ma zmyślonych cytatów, a nowe wydarzenia zgadzają się z kanonem "
-            "i wiedzą postaci;\n"
-            "- forma: cytowania [source:N], tylko zwykły myślnik „-” (nigdy em dash ani en dash), każda "
-            "kwestia dialogu od „- ” w osobnym akapicie, konkretny tytuł nowego rozdziału, kolory "
-            "i pogrubienia z umiarem;\n"
-            "- koniec: dokładnie 7 przycisków [action:...] w jednej linii - 1-2 bez emoji, 3-7 z "
-            "emoji, nic powtórzonego (chyba że prompt prosi o obraz)."
-        ),
+        "history": "== i) Historia rozmowy ==",
+        "previous_actions": "== j) Wcześniejsze akcje ==",
     },
     "en": {
-        "task": "=== 6. TASK ===",
-        "context": "=== 7. CONTEXT ===",
-        "start": "=== 8. START ===",
+        "task": "=== 7. TASK ===",
+        "context": "=== 8. CONTEXT ===",
+        "start": "=== 9. START ===",
         "prompt": 'User prompt: "{q}"',
         "languages": "Conversation language: {conversation} · material language: {source}",
         "conversation_name": "Conversation: {name}",
@@ -78,46 +65,32 @@ TEXTS: dict[str, dict[str, str]] = {
             "assistant and do not pretend there is document context; [upload] only under the "
             "rules in section 4."
         ),
-        "file": "== File: {title} ==",
+        "file": "== f) File: {title} ==",
         "author": "Author: {value}",
         "type": "type: {value}",
         "pages": "pages: {value}",
         "link": "Link: {value}",
         "metadata": "Metadata: {value}",
         "more_files": "[… and {n} more files]",
-        "image_characters": "== Characters in images ==",
-        "welcome": "== Welcome message ==",
-        "wiki": "== Wiki ==",
+        "image_characters": "== h) Characters in images ==",
+        "welcome": "== a) Welcome message ==",
+        "wiki": "== b) Wiki ==",
         "wiki_truncated": "[truncated - you do not know the rest of the wiki]",
-        "user_wiki": "== User knowledge map ==",
-        "chapter": "== Full chapter: {title} (pp. {pages}) ==",
+        "user_wiki": "== g) User knowledge map ==",
+        "chapter": "== e) Full chapter: {title} (pp. {pages}) ==",
         "chapter_truncated_after": (
             "[truncated after p. {page} - you do not know the rest of the chapter]"
         ),
         "chapter_truncated_inside": (
             "[truncated in the middle of p. {page} - you do not know the rest of the chapter]"
         ),
-        "full_pages": "== Full pages around the fragments ==",
+        "full_pages": "== d) Full pages around the fragments ==",
         "page_label": "[{file}, p. {page}]",
-        "fragments": "== Matched fragments (best first) ==",
+        "fragments": "== c) Matched fragments (best first) ==",
         "fragment_page": "p. {page}",
         "in_chapter": "in chapter",
-        "history": "== Conversation history ==",
-        "previous_actions": "== Previous actions ==",
-        "checklist": (
-            "Before sending, check:\n"
-            "- language: the whole answer and every label are in: {conversation};\n"
-            "- voice: it sounds like the material's author, not like an assistant, and starts "
-            "with the substance;\n"
-            "- precision: facts, names and numbers come from the context, general knowledge is "
-            "signalled, no quote is invented, and new events agree with canon and what the "
-            "characters know;\n"
-            '- form: [source:N] citations, only a plain hyphen "-" (never an em dash or en dash), every line '
-            'of dialogue starting with "- " in its own paragraph, a specific title for a new '
-            "chapter, colours and bold used with restraint;\n"
-            "- ending: exactly 7 [action:...] buttons on one line - 1-2 without emoji, 3-7 with "
-            "emoji, nothing repeated (unless the prompt asks for an image)."
-        ),
+        "history": "== i) Conversation history ==",
+        "previous_actions": "== j) Previous actions ==",
     },
 }
 
@@ -225,7 +198,14 @@ def _previous_actions(data: dict, t: dict) -> str | None:
 
 
 def build_user_message(data: dict, language: str) -> str:
-    """Sections 6-8: the user prompt, the context blocks, the checklist and the prompt again."""
+    """Sections 7-9: the user prompt, the context blocks a)-j) and the prompt again.
+
+    The context follows the legend in section 2 of the system message, letter by
+    letter: overview of the whole (welcome, wiki), the material's text (fragments,
+    their pages, the chapter), the file with the only link, then the conversation
+    (user wiki, image characters, history, previous actions). The checklist is
+    static and lives in section 6 of the system message.
+    """
     t = TEXTS["pl" if language == "pl" else "en"]
     prompt_line = t["prompt"].format(q=data["user_prompt"])
     task = _lines(
@@ -242,33 +222,24 @@ def build_user_message(data: dict, language: str) -> str:
         t["first_reply_without_files"] if data.get("first_reply_without_files") else None,
         t["chat_without_files"] if data.get("chat_without_files") else None,
     )
-    # Matched fragments open the context, right after the prompt: they are the
-    # places in the material closest to it. Then their pages and the chapter as
-    # plain text; the file block (the only place with the file link) follows.
     context = _join(
         [
             t["context"],
-            _fragments(data, t),
-            _full_pages(data, t),
-            _chapter(data, t),
-            *_files(data, t),
-            _block(t["image_characters"], data.get("image_characters")),
-            _block(t["welcome"], data.get("welcome_message")),
-            _block(
+            _block(t["welcome"], data.get("welcome_message")),  # a)
+            _block(  # b)
                 t["wiki"],
                 data.get("wiki"),
                 t["wiki_truncated"] if data.get("wiki_truncated") else None,
             ),
-            _block(t["user_wiki"], data.get("user_wiki")),
-            _history(data, t),
-            _previous_actions(data, t),
+            _fragments(data, t),  # c)
+            _full_pages(data, t),  # d)
+            _chapter(data, t),  # e)
+            *_files(data, t),  # f)
+            _block(t["user_wiki"], data.get("user_wiki")),  # g)
+            _block(t["image_characters"], data.get("image_characters")),  # h)
+            _history(data, t),  # i)
+            _previous_actions(data, t),  # j)
         ]
     )
-    start = _join(
-        [
-            t["start"],
-            t["checklist"].format(conversation=data["conversation_language"]),
-            prompt_line,
-        ]
-    )
+    start = _join([t["start"], prompt_line])
     return _join([task, context, start]) + "\n"

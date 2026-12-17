@@ -129,7 +129,7 @@ def test_real_txt_upload_goes_through_welcome_then_answer_with_open_branch(
     assert "bridge was inspected" in human
     # The user prompt opens and closes the user message.
     question = "Wróć do pomysłu ze skrzynią" if language == "pl" else "Return to the chest idea"
-    assert human.startswith("=== 6.") and question in human.split("=== 7.")[0]
+    assert human.startswith("=== 7.") and question in human.split("=== 8.")[0]
     assert human.rstrip().endswith(f"„{question}”" if language == "pl" else f'"{question}"')
 
 
@@ -187,3 +187,41 @@ def test_dashes_are_plain_hyphens_in_prompt_and_dialogue_rule():
     assert "U+2014" in ANSWER_SYSTEM_PL and "U+2014" in ANSWER_SYSTEM_EN
     for system in (ANSWER_SYSTEM_PL, ANSWER_SYSTEM_EN):
         assert "  - Tu nie można wchodzić." in system  # dialogue example starts with "- "
+
+
+@pytest.mark.parametrize("language", ["pl", "en"])
+def test_section_numbers_and_block_letters_match_the_message(language):
+    """The model navigates by numbers and letters, so they must agree everywhere."""
+    import re
+
+    from shared.prompts.answer_message import build_user_message
+    from shared.prompts.assistant import get_answer_prompt
+
+    prompt = get_answer_prompt(language)
+    system = prompt.system
+    assert [int(n) for n in re.findall(r"^=== (\d+)\. ", system, re.M)] == [1, 2, 3, 4, 5, 6]
+    for ref in re.findall(r"(?:sekcj\w+|sections?) (\d+)", system, re.I):
+        assert 1 <= int(ref) <= 9
+
+    legend = system[system.index("=== 2.") : system.index("=== 3.")]
+    letters = re.findall(r"^([a-j])\) ([^-]+?) - ", legend, re.M)
+    assert [letter for letter, _ in letters] == list("abcdefghij")
+
+    one = {"text": "x"}
+    data = {
+        "user_prompt": "Q", "conversation_language": "Polski", "source_language": "pl",
+        "welcome_message": "w", "wiki": "k", "user_wiki": "u", "image_characters": "c",
+        "fragments": {"items": [{"n": 1, "file_title": "f.pdf", "cosine": "0.50", **one}]},
+        "full_pages": {"items": [{"page": 1, "file_title": "f.pdf", **one}]},
+        "chapter": {"title": "R", "page_range": "1-2", **one},
+        "files": [{"file_title": "f.pdf", "file_type": "PDF"}],
+        "history": {"items": [{"role": "user", **one}]},
+        "previous_actions": {"items": ["[action:A]"]},
+    }
+    human = build_user_message(data, language)
+    assert [int(n) for n in re.findall(r"^=== (\d+)\. ", human, re.M)] == [7, 8, 9]
+    headers = re.findall(r"^== ([a-j])\) (.+?)(?: \(|:| ==)", human, re.M)
+    assert [letter for letter, _ in headers] == list("abcdefghij")
+    for (letter, header), (legend_letter, legend_name) in zip(headers, letters, strict=True):
+        assert letter == legend_letter
+        assert header.lower().startswith(legend_name.split(" (")[0].lower()), (header, legend_name)
