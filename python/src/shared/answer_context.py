@@ -45,18 +45,18 @@ _LABELS = {
         "user": "Użytkownik",
         "assistant": "Odpowiedź",
         "chapter": "rozdz.",
-        "unknown_language": "nieznany — rozpoznaj z tekstu",
+        "unknown_language": "nieznany - rozpoznaj z tekstu",
         "assistant_cut": "… (ucięte)",
-        "history_omitted": "[ucięte — pominięto najstarsze wiadomości: {n}]",
+        "history_omitted": "[ucięte - pominięto najstarsze wiadomości: {n}]",
         "upload": "Plik",
     },
     "en": {
         "user": "User",
         "assistant": "Assistant",
         "chapter": "ch.",
-        "unknown_language": "unknown — detect it from the text",
+        "unknown_language": "unknown - detect it from the text",
         "assistant_cut": "… (truncated)",
-        "history_omitted": "[truncated — oldest messages omitted: {n}]",
+        "history_omitted": "[truncated - oldest messages omitted: {n}]",
         "upload": "File",
     },
 }
@@ -210,7 +210,7 @@ def chapter_block(chapter: ChapterSelection | None) -> dict | None:
     title = f"{chapter.title} ({chapter.volume})" if chapter.volume else chapter.title
     return {
         "title": title,
-        "page_range": f"{chapter.start_page}–{chapter.end_page}",
+        "page_range": f"{chapter.start_page}-{chapter.end_page}",
         "text": chapter.text,
         "truncated_after": chapter.truncated_after,
         "truncated_inside": chapter.truncated_inside,

@@ -132,7 +132,7 @@ def test_resolver_matches_stored_and_nfd_names():
 
 def test_only_pages_fully_in_chapter_are_deduplicated(tmp_path):
     data = _data(tmp_path)
-    assert data["chapter"]["page_range"] == "334–337"
+    assert data["chapter"]["page_range"] == "334-337"
     assert data["chapter"]["title"] == "IX. Pamiętnik starego subiekta (TOM II)"
     # p. 334 is only partly in the chapter → still shown in full; 335 and 337 are not repeated.
     assert [p["page"] for p in data["full_pages"]["items"]] == [331, 334]
@@ -175,7 +175,7 @@ def test_cut_inside_first_page_is_reported_as_partial():
     assert cut.partial_page == 7 and cut.complete_until is None and len(cut.text) <= 50
     human = build_user_message(
         {"user_prompt": "q", "conversation_language": "Polski", "source_language": "pl",
-         "chapter": {"title": "R", "page_range": "7–8", "text": cut.text,
+         "chapter": {"title": "R", "page_range": "7-8", "text": cut.text,
                      "truncated_after": None, "truncated_inside": 7}},
         "pl",
     )

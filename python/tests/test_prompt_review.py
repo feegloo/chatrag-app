@@ -165,7 +165,7 @@ def test_language_detected_before_ordinary_prompt_selection(monkeypatch):
 
 def test_creative_style_priority_reaches_both_language_system_prompts():
     # Guard the actual compiled prompt, not only an unused rule constant.
-    for system, heading in [(ANSWER_SYSTEM_PL, "Głos autora — zasada nadrzędna"),
+    for system, heading in [(ANSWER_SYSTEM_PL, "Głos autora - zasada nadrzędna"),
                             (ANSWER_SYSTEM_EN, "The author's voice is the top rule")]:
         assert heading in system
         assert "Prus" in system
@@ -175,3 +175,14 @@ def test_creative_style_priority_reaches_both_language_system_prompts():
     assert "living authors" in ANSWER_SYSTEM_EN
     assert "pastisz" in ANSWER_SYSTEM_PL and "pastiche" in ANSWER_SYSTEM_EN
     assert "open branches" in ANSWER_SYSTEM_EN
+
+
+def test_dashes_are_plain_hyphens_in_prompt_and_dialogue_rule():
+    # Models mirror the prompt's own punctuation, so the prompt uses "-" itself;
+    # em/en dashes appear only where the rule names them.
+    for system, rule in [(ANSWER_SYSTEM_PL, "nigdy pauza „—” ani półpauza „–”"),
+                         (ANSWER_SYSTEM_EN, 'never an em dash "—" or an en dash "–"')]:
+        assert rule in system
+        others = [line for line in system.splitlines() if ("—" in line or "–" in line) and rule not in line]
+        assert others == []
+        assert "  - Tu nie można wchodzić." in system  # dialogue example starts with "- "

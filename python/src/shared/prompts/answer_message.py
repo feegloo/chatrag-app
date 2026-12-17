@@ -2,7 +2,7 @@
 
 The system part (sections 1–5) is static text in ``answer_system/{pl,en}.txt``;
 this module renders the dynamic part from the dict built by
-``shared.answer_context.build_answer_data``. Every block is optional — a block
+``shared.answer_context.build_answer_data``. Every block is optional - a block
 whose data is empty is left out entirely, header included.
 """
 
@@ -37,11 +37,11 @@ TEXTS: dict[str, dict[str, str]] = {
         "image_characters": "== Postacie na obrazach ==",
         "welcome": "== Welcome message ==",
         "wiki": "== Wiki ==",
-        "wiki_truncated": "[ucięte — dalszej części wiki nie znasz]",
+        "wiki_truncated": "[ucięte - dalszej części wiki nie znasz]",
         "user_wiki": "== Mapa wiedzy użytkownika ==",
         "chapter": "== Pełny rozdział: {title} (s. {pages}) ==",
-        "chapter_truncated_after": "[ucięte po s. {page} — dalszej części rozdziału nie znasz]",
-        "chapter_truncated_inside": "[ucięte w trakcie s. {page} — dalszej części rozdziału nie znasz]",
+        "chapter_truncated_after": "[ucięte po s. {page} - dalszej części rozdziału nie znasz]",
+        "chapter_truncated_inside": "[ucięte w trakcie s. {page} - dalszej części rozdziału nie znasz]",
         "full_pages": "== Pełne strony ==",
         "page_label": "[{file}, s. {page}]",
         "fragments": "== Dopasowane fragmenty (od najlepszego) ==",
@@ -56,9 +56,10 @@ TEXTS: dict[str, dict[str, str]] = {
             "- precyzja: fakty, nazwy i liczby pochodzą z kontekstu, wiedza ogólna jest "
             "zasygnalizowana, nie ma zmyślonych cytatów, a nowe wydarzenia zgadzają się z kanonem "
             "i wiedzą postaci;\n"
-            "- forma: cytowania [source:N], dialog od „–” lub „—”, konkretny tytuł nowego "
-            "rozdziału, kolory i pogrubienia z umiarem;\n"
-            "- koniec: dokładnie 7 przycisków [action:...] w jednej linii — 1–2 bez emoji, 3–7 z "
+            "- forma: cytowania [source:N], tylko zwykły myślnik „-” (nigdy „—” ani „–”), każda "
+            "kwestia dialogu od „- ” w osobnym akapicie, konkretny tytuł nowego rozdziału, kolory "
+            "i pogrubienia z umiarem;\n"
+            "- koniec: dokładnie 7 przycisków [action:...] w jednej linii - 1-2 bez emoji, 3-7 z "
             "emoji, nic powtórzonego (chyba że prompt prosi o obraz)."
         ),
     },
@@ -89,14 +90,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "image_characters": "== Characters in images ==",
         "welcome": "== Welcome message ==",
         "wiki": "== Wiki ==",
-        "wiki_truncated": "[truncated — you do not know the rest of the wiki]",
+        "wiki_truncated": "[truncated - you do not know the rest of the wiki]",
         "user_wiki": "== User knowledge map ==",
         "chapter": "== Full chapter: {title} (pp. {pages}) ==",
         "chapter_truncated_after": (
-            "[truncated after p. {page} — you do not know the rest of the chapter]"
+            "[truncated after p. {page} - you do not know the rest of the chapter]"
         ),
         "chapter_truncated_inside": (
-            "[truncated in the middle of p. {page} — you do not know the rest of the chapter]"
+            "[truncated in the middle of p. {page} - you do not know the rest of the chapter]"
         ),
         "full_pages": "== Full pages ==",
         "page_label": "[{file}, p. {page}]",
@@ -113,9 +114,10 @@ TEXTS: dict[str, dict[str, str]] = {
             "- precision: facts, names and numbers come from the context, general knowledge is "
             "signalled, no quote is invented, and new events agree with canon and what the "
             "characters know;\n"
-            '- form: [source:N] citations, dialogue starting with "–" or "—", a specific title '
-            "for a new chapter, colours and bold used with restraint;\n"
-            "- ending: exactly 7 [action:...] buttons on one line — 1–2 without emoji, 3–7 with "
+            '- form: [source:N] citations, only a plain hyphen "-" (never "—" or "–"), every line '
+            'of dialogue starting with "- " in its own paragraph, a specific title for a new '
+            "chapter, colours and bold used with restraint;\n"
+            "- ending: exactly 7 [action:...] buttons on one line - 1-2 without emoji, 3-7 with "
             "emoji, nothing repeated (unless the prompt asks for an image)."
         ),
     },
