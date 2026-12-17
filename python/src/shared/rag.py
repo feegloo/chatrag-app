@@ -716,22 +716,22 @@ def _extract_source_language(
 
 
 _FIRST_REPLY_NO_FILES = (
-    "== FIRST REPLY — NO FILES UPLOADED ==\n"
+    "== FIRST REPLY - NO FILES UPLOADED ==\n"
     "The user has NOT uploaded any files. This is their very first message and there is "
-    "no document context at all — Sections 1–4 above are empty.\n"
+    "no document context at all - Sections 1-4 above are empty.\n"
     "MANDATORY: You MUST include [upload] exactly once, inline within a sentence, "
-    "somewhere in your reply — to invite the user to share relevant files.\n"
+    "somewhere in your reply - to invite the user to share relevant files.\n"
     "Do NOT skip this. Do NOT put [upload] on its own line or as a heading.\n\n"
 )
 _GENERAL_CHAT_NO_FILES = (
-    "== NO FILES UPLOADED — GENERAL CHAT MODE ==\n"
-    "The user has NOT uploaded any files. Sections 1–4 above are empty.\n"
-    "Answer from your own general knowledge as you would in a standard chat assistant — "
+    "== NO FILES UPLOADED - GENERAL CHAT MODE ==\n"
+    "The user has NOT uploaded any files. Sections 1-4 above are empty.\n"
+    "Answer from your own general knowledge as you would in a standard chat assistant - "
     "you can answer questions, explain concepts, brainstorm, and help with any topic "
     "without requiring documents.\n"
     "Do NOT fabricate document-specific details or pretend context exists.\n"
     "You MAY suggest [upload] ONCE if the user's question would be meaningfully better "
-    "answered with a specific document they could realistically provide — but ONLY if it "
+    "answered with a specific document they could realistically provide - but ONLY if it "
     "adds clear, concrete value. NEVER repeat [upload] if it already appeared in a "
     "previous assistant turn without a new upload since then.\n\n"
 )

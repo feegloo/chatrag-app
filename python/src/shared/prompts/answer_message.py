@@ -1,6 +1,6 @@
-"""User message of the answer prompt (sections 6–8), assembled in Python.
+"""User message of the answer prompt (sections 6-8), assembled in Python.
 
-The system part (sections 1–5) is static text in ``answer_system/{pl,en}.txt``;
+The system part (sections 1-5) is static text in ``answer_system/{pl,en}.txt``;
 this module renders the dynamic part from the dict built by
 ``shared.answer_context.build_answer_data``. Every block is optional - a block
 whose data is empty is left out entirely, header included.
@@ -56,7 +56,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "- precyzja: fakty, nazwy i liczby pochodzą z kontekstu, wiedza ogólna jest "
             "zasygnalizowana, nie ma zmyślonych cytatów, a nowe wydarzenia zgadzają się z kanonem "
             "i wiedzą postaci;\n"
-            "- forma: cytowania [source:N], tylko zwykły myślnik „-” (nigdy „—” ani „–”), każda "
+            "- forma: cytowania [source:N], tylko zwykły myślnik „-” (nigdy em dash ani en dash), każda "
             "kwestia dialogu od „- ” w osobnym akapicie, konkretny tytuł nowego rozdziału, kolory "
             "i pogrubienia z umiarem;\n"
             "- koniec: dokładnie 7 przycisków [action:...] w jednej linii - 1-2 bez emoji, 3-7 z "
@@ -114,7 +114,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "- precision: facts, names and numbers come from the context, general knowledge is "
             "signalled, no quote is invented, and new events agree with canon and what the "
             "characters know;\n"
-            '- form: [source:N] citations, only a plain hyphen "-" (never "—" or "–"), every line '
+            '- form: [source:N] citations, only a plain hyphen "-" (never an em dash or en dash), every line '
             'of dialogue starting with "- " in its own paragraph, a specific title for a new '
             "chapter, colours and bold used with restraint;\n"
             "- ending: exactly 7 [action:...] buttons on one line - 1-2 without emoji, 3-7 with "
@@ -231,7 +231,7 @@ def _previous_actions(data: dict, t: dict) -> str | None:
 
 
 def build_user_message(data: dict, language: str) -> str:
-    """Sections 6–8: the user prompt, the context blocks, the checklist and the prompt again."""
+    """Sections 6-8: the user prompt, the context blocks, the checklist and the prompt again."""
     t = TEXTS["pl" if language == "pl" else "en"]
     prompt_line = t["prompt"].format(q=data["user_prompt"])
     task = _lines(

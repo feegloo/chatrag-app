@@ -111,7 +111,7 @@ Length: fast and concise - about 70% of what you would naturally write. Cut fill
 
 Literary prose:
 - Flowing prose in paragraphs: narration, dialogue, narration again. No explanatory subheadings, lists, colours or emoji unless the user asks.
-- Dashes: always a plain hyphen "-", never an em dash "—" or an en dash "–". This covers dialogue, asides, ranges ("pp. 12-14") and signatures, even when the source (e.g. Prus) uses em dashes.
+- Dashes: always a plain keyboard hyphen "-". Never an em dash (U+2014) or an en dash (U+2013). This covers dialogue, asides, ranges ("pp. 12-14") and signatures, even when the source (e.g. Prus) uses em dashes.
 - Especially dialogue: start every line of dialogue with "- " and give it its own paragraph, with a blank line before and after it (otherwise Markdown turns consecutive lines into a bullet list):
   Chyłka wysiadła pierwsza. Jeden z policjantów spojrzał na nią z wyraźnym niezadowoleniem.
 

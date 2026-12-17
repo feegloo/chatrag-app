@@ -178,11 +178,12 @@ def test_creative_style_priority_reaches_both_language_system_prompts():
 
 
 def test_dashes_are_plain_hyphens_in_prompt_and_dialogue_rule():
-    # Models mirror the prompt's own punctuation, so the prompt uses "-" itself;
-    # em/en dashes appear only where the rule names them.
-    for system, rule in [(ANSWER_SYSTEM_PL, "nigdy pauza „—” ani półpauza „–”"),
-                         (ANSWER_SYSTEM_EN, 'never an em dash "—" or an en dash "–"')]:
-        assert rule in system
-        others = [line for line in system.splitlines() if ("—" in line or "–" in line) and rule not in line]
-        assert others == []
+    # Models mirror the prompt's own punctuation, so the prompt never contains an
+    # em dash (U+2014) or en dash (U+2013), not even when naming them in the rule.
+    from shared.prompts.answer_message import TEXTS
+
+    texts = [ANSWER_SYSTEM_PL, ANSWER_SYSTEM_EN, *TEXTS["pl"].values(), *TEXTS["en"].values()]
+    assert not [t for t in texts if "\u2014" in t or "\u2013" in t]
+    assert "U+2014" in ANSWER_SYSTEM_PL and "U+2014" in ANSWER_SYSTEM_EN
+    for system in (ANSWER_SYSTEM_PL, ANSWER_SYSTEM_EN):
         assert "  - Tu nie można wchodzić." in system  # dialogue example starts with "- "

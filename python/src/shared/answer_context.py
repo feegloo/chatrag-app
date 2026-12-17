@@ -1,13 +1,13 @@
-"""Data for the user message of the answer prompt (sections 6–8).
+"""Data for the user message of the answer prompt (sections 6-8).
 
 Turns retrieved rows and stored artifacts into the structured dict rendered by
 ``prompts/answer_message.build_user_message``:
 
-- every block is optional — empty blocks are ``None`` and disappear from the prompt;
+- every block is optional - empty blocks are ``None`` and disappear from the prompt;
 - files are shown by their original name with the exact link built by the
   backend (``uploaded_files``); unknown files get no link rather than a guessed one;
-- a matched page is left out of "full pages" — and its fragments are flagged
-  ``in_chapter`` — only when the chapter text actually kept holds that whole
+- a matched page is left out of "full pages" - and its fragments are flagged
+  ``in_chapter`` - only when the chapter text actually kept holds that whole
   page (boundary pages and pages cut by the budget are partial);
 - truncations are explicit (chapter ``truncated_after`` / ``truncated_inside``,
   ``wiki_truncated``) and the page flags are recomputed after every cut;

@@ -111,7 +111,7 @@ Długość: szybko i zwięźle - ok. 70% tego, co napisałbyś odruchowo. Wytnij
 
 Proza literacka:
 - Płynna proza z akapitami: narracja, dialog, znów narracja. Bez śródtytułów objaśnień, list, kolorów i emoji, chyba że użytkownik o to prosi.
-- Myślniki: zawsze zwykły łącznik „-”, nigdy pauza „—” ani półpauza „–”. Dotyczy dialogów, wtrąceń, zakresów („s. 12-14”) i podpisów, także gdy źródło (np. Prus) używa pauzy.
+- Myślniki: zawsze zwykły łącznik „-” z klawiatury. Nigdy długa pauza (em dash, U+2014) ani półpauza (en dash, U+2013). Dotyczy dialogów, wtrąceń, zakresów („s. 12-14”) i podpisów, także gdy źródło (np. Prus) używa pauzy.
 - Szczególnie dialog: każdą kwestię zaczynaj od „- ” i stawiaj w osobnym akapicie, z pustą linią przed nią i po niej (bez tego Markdown zrobi z kolejnych kwestii listę wypunktowaną):
   Chyłka wysiadła pierwsza. Jeden z policjantów spojrzał na nią z wyraźnym niezadowoleniem.
 
