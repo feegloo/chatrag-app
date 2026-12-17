@@ -13,6 +13,7 @@ from shared.prompts.assistant import (
     ANSWER_SYSTEM_PL,
     get_answer_prompt,
 )
+from shared.prompts.template import placeholders
 from shared.prompts.welcome import WELCOME_SYSTEM_EN, WELCOME_SYSTEM_PL
 
 
@@ -21,14 +22,23 @@ def test_polish_prompt_selected(code):
     assert get_answer_prompt(code) is ANSWER_PROMPT_PL
 
 
-def test_language_variants_have_same_context_contract_and_stay_compact():
-    assert ANSWER_PROMPT_PL.input_variables == ANSWER_PROMPT_EN.input_variables
-    assert count_tokens(ANSWER_SYSTEM_PL) < 4500
-    assert count_tokens(ANSWER_SYSTEM_EN) < 3000
+def test_language_variants_share_template_contract_and_cacheable_system():
+    # Same placeholders in both user-message templates; the system part is static,
+    # so the provider's prompt cache can reuse it across requests.
+    assert placeholders(ANSWER_PROMPT_PL.human_template) == placeholders(
+        ANSWER_PROMPT_EN.human_template
+    )
+    assert "{{" not in ANSWER_SYSTEM_PL and "{{" not in ANSWER_SYSTEM_EN
+    # Guard against unbounded growth (the full rule set is intentional, see PR notes).
+    assert count_tokens(ANSWER_SYSTEM_PL) < 15000
+    assert count_tokens(ANSWER_SYSTEM_EN) < 10000
     assert count_tokens(WELCOME_SYSTEM_PL) < 3500
     assert count_tokens(WELCOME_SYSTEM_EN) < 2500
     for system in (ANSWER_SYSTEM_PL, ANSWER_SYSTEM_EN):
-        for marker in ("[action:", "[source:N]", "[poem]", "[quote]", "[upload]", "🎨", "🤓"):
+        for marker in (
+            "[action:", "[source:N]", "[poem]", "[quote]", "[upload]", "🎨", "🤓", "☝️",
+            "|characters:", "#page=N",
+        ):
             assert marker in system
     assert "trzy warstwy" in ANSWER_SYSTEM_PL
     assert "three layers" in ANSWER_SYSTEM_EN
@@ -105,15 +115,21 @@ def test_real_txt_upload_goes_through_welcome_then_answer_with_open_branch(
         previous_suggested_questions=[action + " ✏️"],
     )
     messages = captured[-1]
-    assert messages[0].content.startswith("Odpowiadasz" if language == "pl" else "You answer")
+    assert messages[0].content.startswith(
+        "=== 1. ROLA I CEL" if language == "pl" else "=== 1. ROLE AND GOAL"
+    )
     assert (
         ("niewybrany" in messages[0].content.lower())
         if language == "pl"
-        else ("unselected" in messages[0].content)
+        else ("not chosen" in messages[0].content)
     )
     human = messages[1].content
     assert action in human and "chest remains sealed" in human
     assert "bridge was inspected" in human
+    # The user prompt opens and closes the user message.
+    question = "Wróć do pomysłu ze skrzynią" if language == "pl" else "Return to the chest idea"
+    assert human.startswith("=== 6.") and question in human.split("=== 7.")[0]
+    assert human.rstrip().endswith(f"„{question}”" if language == "pl" else f'"{question}"')
 
 
 def test_supplementary_actions_do_not_duplicate_history():
@@ -143,18 +159,18 @@ def test_language_detected_before_ordinary_prompt_selection(monkeypatch):
     rag.answer_with_citations(
         collection_name="local", conversation_id="local", question="Kontynuuj opowieść"
     )
-    assert captured[0][0].content.startswith("Odpowiadasz")
+    assert captured[0][0].content.startswith("=== 1. ROLA I CEL")
 
 
 def test_creative_style_priority_reaches_both_language_system_prompts():
     # Guard the actual compiled prompt, not only an unused rule constant.
-    for system, heading in [(ANSWER_SYSTEM_PL, "STYL AUTORA"),
-                            (ANSWER_SYSTEM_EN, "AUTHORIAL STYLE")]:
+    for system, heading in [(ANSWER_SYSTEM_PL, "Głos autora — zasada nadrzędna"),
+                            (ANSWER_SYSTEM_EN, "The author's voice is the top rule")]:
         assert heading in system
         assert "Prus" in system
-        assert "Stephen King" in system
     assert "w całej scenie" in ANSWER_SYSTEM_PL
     assert "throughout the scene" in ANSWER_SYSTEM_EN
-    assert "autorów żyjących" in ANSWER_SYSTEM_PL
+    assert "autorów żyjących" in ANSWER_SYSTEM_PL.lower()
     assert "living authors" in ANSWER_SYSTEM_EN
+    assert "pastisz" in ANSWER_SYSTEM_PL and "pastiche" in ANSWER_SYSTEM_EN
     assert "open branches" in ANSWER_SYSTEM_EN

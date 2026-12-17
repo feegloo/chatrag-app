@@ -20,6 +20,7 @@ from openai import OpenAI
 from PIL import Image
 
 from .config import get_settings
+from .file_names import clean_file_name  # noqa: F401  (re-exported for existing callers)
 from .llm_instrument import traced_openai_call
 from .pdf_text import extract_native_pdf_page, normalize_pdf_text
 
@@ -36,22 +37,6 @@ TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".html", ".htm", ".xml", ".ya
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff", ".tif"}
 
 
-# Strip storage uniqueness suffix from filenames for display.
-# Mirrors frontend cleanFileName: UUID prefix and 16-char base62 suffix.
-_UUID_PREFIX_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_", re.IGNORECASE
-)
-_SHORT_ID_SUFFIX_RE = re.compile(r"_[0-9A-Za-z]{16}(\.[^.]+)$")
-_SHORT_ID_SUFFIX_NO_EXT_RE = re.compile(r"_[0-9A-Za-z]{16}$")
-
-
-def clean_file_name(name: str) -> str:
-    """Remove storage ID prefix/suffix from a filename for user-facing display."""
-    name = _UUID_PREFIX_RE.sub("", name)
-    result = _SHORT_ID_SUFFIX_RE.sub(r"\1", name)
-    if result == name:
-        result = _SHORT_ID_SUFFIX_NO_EXT_RE.sub("", name)
-    return result
 
 
 def _sanitize_text(text: str) -> str:

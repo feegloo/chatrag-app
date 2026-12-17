@@ -22,10 +22,14 @@ All Python source lives under `src/` (shared modules under `src/shared/`).
 | `chunkers.py` | Paragraph- and heading-aware chunking with overlap |
 | `chapters.py` | Chapter detection + page → chapter map |
 | `vector_store.py` | PostgreSQL/pgvector upsert + query, per-conversation collection |
-| `rag.py` | Answer pipeline (retrieval, prompt build, LLM, citations) |
+| `rag.py` | Answer pipeline (retrieval, prompt routing, LLM, citations) |
+| `answer_context.py` | Data for the answer prompt's user message: files, chapter, pages, fragments, history, actions; dedup, truncation markers, token budget |
+| `chapter_context.py` | Best-matching chapter for the retrieved rows (cut on page boundaries) |
+| `file_names.py` | Display file names and public file links (`PUBLIC_BASE_URL`) |
 | `describe.py` | Welcome-message generation per uploaded file |
 | `suggested_questions.py` | Click-to-ask prompts after a file is indexed |
 | `prompts/` | All system prompts (welcome, assistant, quiz, shared labels & actions) |
+| `prompts/answer_templates/` | Answer prompt per language (`answer_pl.txt`, `answer_en.txt`): static system part + Mustache user message, rendered by `prompts/template.py` |
 | `page_worker.py`, `streaming_pdf.py`, `pdf_pages_db.py` | Per-page streaming PDF pipeline |
 | `metadata.py` | EXIF + Vision API enrichment |
 | `lang_detect.py` | Language detection |
@@ -49,6 +53,7 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 # Set OPENAI_API_KEY and DATABASE_URL in .env.
+# Optional: PUBLIC_BASE_URL (e.g. https://chatrag-….run.app) adds file links to answer prompts.
 
 uvicorn server:app --app-dir src --env-file .env --host 0.0.0.0 --port 8321 --reload
 ```
