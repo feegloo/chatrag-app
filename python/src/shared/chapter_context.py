@@ -7,9 +7,27 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .chapters import chapters_from_serializable
+from .chapters import canonical_text, chapters_from_serializable
 
 _PAGE_HEADER_RE = re.compile(r"^# Page (\d+)\s*$", re.M)
+
+
+@dataclass(frozen=True)
+class PageCut:
+    """Result of cutting chapter text to a character budget.
+
+    Exactly one of ``complete_until`` / ``partial_page`` is set when the text was
+    cut: either the text ends after a complete page, or the budget fell inside
+    a page and that page is kept only in part. Both are None when nothing was cut.
+    """
+
+    text: str
+    complete_until: int | None = None
+    partial_page: int | None = None
+
+    @property
+    def truncated(self) -> bool:
+        return self.complete_until is not None or self.partial_page is not None
 
 
 @dataclass(frozen=True)
@@ -23,15 +41,42 @@ class ChapterSelection:
     start_page: int
     end_page: int
     text: str
-    # Last complete page kept when the text had to be cut; None when complete.
+    # Set when the text had to be cut: the last complete page kept, or the page
+    # the cut fell inside (kept only in part).
     truncated_after: int | None = None
+    truncated_inside: int | None = None
 
-    def contains(self, file_name: str | None, page: int | None) -> bool:
-        return (
-            file_name == self.file_name
-            and page is not None
-            and self.start_page <= int(page) <= self.end_page
-        )
+
+def page_sections(text: str) -> dict[int, str]:
+    """``{page: text}`` for every ``# Page N`` section of chapter text."""
+    headers = list(_PAGE_HEADER_RE.finditer(text))
+    sections: dict[int, str] = {}
+    for i, header in enumerate(headers):
+        stop = headers[i + 1].start() if i + 1 < len(headers) else len(text)
+        sections[int(header[1])] = text[header.end() : stop].strip()
+    return sections
+
+
+def page_is_covered(section: str, raw_page: str, threshold: float = 0.95) -> bool:
+    """True when the chapter's ``section`` of a page holds that whole page.
+
+    Boundary pages (a chapter starting or ending mid-page) and a page cut by the
+    budget hold only part of the raw page and are therefore not covered. Texts
+    are compared letters-and-digits only, so line breaks and spacing don't
+    matter; 8-char shingles tolerate small extraction differences.
+    """
+    raw = canonical_text(raw_page)
+    if not raw:
+        return True
+    kept = canonical_text(section)
+    if raw in kept:
+        return True
+    if len(kept) < threshold * len(raw):
+        return False
+    size = 8
+    wanted = {raw[i : i + size] for i in range(max(1, len(raw) - size + 1))}
+    present = {kept[i : i + size] for i in range(max(1, len(kept) - size + 1))}
+    return len(wanted & present) >= threshold * len(wanted)
 
 
 def _best_chapter_key(rows: list[dict]) -> tuple[str, int] | None:
@@ -59,21 +104,22 @@ def _chapter_text_from_pages(storage_dir: str, name: str, start: int, end: int) 
     return "\n\n".join(parts)
 
 
-def cut_at_page_boundary(text: str, max_chars: int, first_page: int) -> tuple[str, int | None]:
+def cut_at_page_boundary(text: str, max_chars: int, first_page: int) -> PageCut:
     """Cut ``text`` to at most ``max_chars``, preferably right before a ``# Page N`` header.
 
-    Returns the kept text and the last complete page, or ``(text, None)`` when no
-    cut was needed.
+    When the budget ends inside the first kept page there is no earlier header
+    to cut at; the partial page is then kept and reported as ``partial_page``,
+    never as a complete one.
     """
     if len(text) <= max_chars:
-        return text, None
+        return PageCut(text)
     head = text[:max_chars]
     headers = list(_PAGE_HEADER_RE.finditer(head))
     if len(headers) >= 2:
         # Drop the partial last page; the page before it is the last complete one.
-        return head[: headers[-1].start()].rstrip(), int(headers[-2][1])
-    last = int(headers[-1][1]) if headers else first_page
-    return head.rstrip(), last
+        return PageCut(head[: headers[-1].start()].rstrip(), complete_until=int(headers[-2][1]))
+    page = int(headers[-1][1]) if headers else first_page
+    return PageCut(head.rstrip(), partial_page=page)
 
 
 def select_chapter(storage_dir, rows, max_chars=60_000) -> ChapterSelection | None:
@@ -96,7 +142,7 @@ def select_chapter(storage_dir, rows, max_chars=60_000) -> ChapterSelection | No
     )
     if not text:
         return None
-    text, truncated_after = cut_at_page_boundary(text, max_chars, target.start_page)
+    cut = cut_at_page_boundary(text, max_chars, target.start_page)
     return ChapterSelection(
         file_name=name,
         number=target.number,
@@ -104,8 +150,9 @@ def select_chapter(storage_dir, rows, max_chars=60_000) -> ChapterSelection | No
         volume=target.volume or None,
         start_page=target.start_page,
         end_page=target.end_page,
-        text=text,
-        truncated_after=truncated_after,
+        text=cut.text,
+        truncated_after=cut.complete_until,
+        truncated_inside=cut.partial_page,
     )
 
 

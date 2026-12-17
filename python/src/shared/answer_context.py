@@ -1,12 +1,16 @@
-"""Data for the user message of the answer prompt (sections 6–8 of answer_templates).
+"""Data for the user message of the answer prompt (sections 6–8).
 
-Turns retrieved rows and stored artifacts into the structured dict consumed by
-``prompts/answer_templates/answer_{pl,en}.txt``:
+Turns retrieved rows and stored artifacts into the structured dict rendered by
+``prompts/answer_message.build_user_message``:
 
 - every block is optional — empty blocks are ``None`` and disappear from the prompt;
-- pages that lie inside the selected chapter are not repeated as full pages;
-- fragments from that chapter are flagged ``in_chapter``;
-- truncations are explicit (chapter ``truncated_after``, ``wiki_truncated``);
+- files are shown by their original name with the exact link built by the
+  backend (``uploaded_files``); unknown files get no link rather than a guessed one;
+- a matched page is left out of "full pages" — and its fragments are flagged
+  ``in_chapter`` — only when the chapter text actually kept holds that whole
+  page (boundary pages and pages cut by the budget are partial);
+- truncations are explicit (chapter ``truncated_after`` / ``truncated_inside``,
+  ``wiki_truncated``) and the page flags are recomputed after every cut;
 - actions from welcome messages join the previous actions instead of being
   repeated inside the welcome text;
 - canonical image-character names are collected from the chat history.
@@ -24,9 +28,15 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from .chapter_context import ChapterSelection, cut_at_page_boundary, select_chapter
+from .chapter_context import (
+    ChapterSelection,
+    cut_at_page_boundary,
+    page_is_covered,
+    page_sections,
+    select_chapter,
+)
 from .context_budget import ContextLimits, count_tokens
-from .file_names import clean_file_name, public_file_url
+from .file_names import FileResolver
 
 logger = logging.getLogger(__name__)
 
@@ -123,28 +133,28 @@ def _pdf_links(meta: dict) -> str | None:
 
 
 def file_items(
-    file_metadata: dict[str, dict] | None, rows: list[dict], conversation_id: str | None
+    file_metadata: dict[str, dict] | None, rows: list[dict], files: FileResolver
 ) -> list[dict]:
     names = list(file_metadata or {})
     names += [r["file_name"] for r in rows if r.get("file_name")]
     items: dict[str, dict] = {}
     for name in names:
-        display = clean_file_name(name)
-        if display in items:
+        ref = files.resolve(name)
+        if not ref.title or ref.title in items:
             continue
-        meta = (file_metadata or {}).get(name) or {}
+        meta = (file_metadata or {}).get(name) or (file_metadata or {}).get(ref.title) or {}
         shown = {"Author", "Pages"}
         details = [
             f"{label}: {value}"
             for label, value in metadata_fields(meta)
-            if value and label not in shown and not (label == "Title" and value == display)
+            if value and label not in shown and not (label == "Title" and value == ref.title)
         ]
-        items[display] = {
-            "file_title": display,
-            "file_type": _file_type(display, meta),
+        items[ref.title] = {
+            "file_title": ref.title,
+            "file_type": _file_type(ref.title, meta),
             "author": meta.get("author") or None,
             "pages": meta.get("page_count") or None,
-            "file_url": public_file_url(conversation_id, name),
+            "file_url": ref.url,
             "metadata": " | ".join(details) or None,
             "pdf_hyperlinks": _pdf_links(meta),
         }
@@ -203,7 +213,9 @@ def chapter_block(chapter: ChapterSelection | None) -> dict | None:
         "page_range": f"{chapter.start_page}–{chapter.end_page}",
         "text": chapter.text,
         "truncated_after": chapter.truncated_after,
+        "truncated_inside": chapter.truncated_inside,
         "_first_page": chapter.start_page,
+        "_file_name": chapter.file_name,
     }
 
 
@@ -237,36 +249,56 @@ def matched_page_texts(storage_dir: str | None, rows: list[dict]) -> list[tuple[
     return result
 
 
-def full_page_items(
-    storage_dir: str | None,
-    rows: list[dict],
-    chapter: ChapterSelection | None,
-    conversation_id: str | None,
-    budget_chars: int,
+def page_pool(
+    storage_dir: str | None, rows: list[dict], files: FileResolver
 ) -> list[dict]:
-    items: list[dict] = []
-    used = 0
+    """Every matched page with its text, before any chapter dedup or budget."""
+    pool = []
     for name, page, text in matched_page_texts(storage_dir, rows):
-        if chapter is not None and chapter.contains(name, page):
-            continue  # already in the full chapter
-        if items and used + len(text) > budget_chars:
-            logger.info("Full pages stopped at the %s-char budget", budget_chars)
-            break
-        items.append(
+        ref = files.resolve(name)
+        pool.append(
             {
+                "_file_name": name,
                 "page": page,
-                "file_title": clean_file_name(name),
-                "file_url": public_file_url(conversation_id, name),
+                "file_title": ref.title,
+                "file_url": ref.url,
                 "text": text,
             }
         )
-        used += len(text)
+    return pool
+
+
+def covered_pages(chapter: dict | None, pool: list[dict]) -> set[tuple[str, int]]:
+    """Matched pages present in full in the chapter text that is actually kept."""
+    if not chapter:
+        return set()
+    sections = page_sections(chapter["text"])
+    return {
+        (p["_file_name"], p["page"])
+        for p in pool
+        if p["_file_name"] == chapter["_file_name"]
+        and p["page"] in sections
+        and page_is_covered(sections[p["page"]], p["text"])
+    }
+
+
+def full_page_items(
+    pool: list[dict], covered: set[tuple[str, int]], budget_chars: int
+) -> list[dict]:
+    items: list[dict] = []
+    used = 0
+    for page in pool:
+        if (page["_file_name"], page["page"]) in covered:
+            continue  # already present in full in the chapter
+        if items and used + len(page["text"]) > budget_chars:
+            logger.info("Full pages stopped at the %s-char budget", budget_chars)
+            break
+        items.append(dict(page))
+        used += len(page["text"])
     return items
 
 
-def fragment_items(
-    rows: list[dict], chapter: ChapterSelection | None, language: str
-) -> list[dict]:
+def fragment_items(rows: list[dict], files: FileResolver, language: str) -> list[dict]:
     labels = _labels(language)
     items = []
     for i, row in enumerate(rows, 1):
@@ -275,22 +307,34 @@ def fragment_items(
         chapter_title = row.get("chapter_name") or (
             f"{labels['chapter']} {number}" if number is not None else None
         )
-        item = {
-            "n": i,
-            "file_title": clean_file_name(row.get("file_name") or ""),
-            "page": page if page else None,
-            "chapter_title": chapter_title,
-            "in_chapter": chapter is not None and chapter.contains(row.get("file_name"), page),
-            "hnsw": f"{hnsw_score(row):.2f}",
-            "cosine": (
-                f"{row['cosine_similarity']:.2f}"
-                if row.get("cosine_similarity") is not None
-                else None
-            ),
-            "text": (row.get("text") or "").strip(),
-        }
-        items.append(item)
+        items.append(
+            {
+                "n": i,
+                "file_title": files.resolve(row.get("file_name")).title,
+                "page": page if page else None,
+                "chapter_title": chapter_title,
+                "in_chapter": False,
+                "hnsw": f"{hnsw_score(row):.2f}",
+                "cosine": (
+                    f"{row['cosine_similarity']:.2f}"
+                    if row.get("cosine_similarity") is not None
+                    else None
+                ),
+                "text": (row.get("text") or "").strip(),
+                "_file_name": row.get("file_name"),
+                "_page": int(page) if page else None,
+            }
+        )
     return items
+
+
+def apply_chapter_coverage(data: dict) -> None:
+    """(Re)compute full pages and ``in_chapter`` flags from the chapter text kept now."""
+    pool = data.get("_page_pool") or []
+    covered = covered_pages(data.get("chapter"), pool)
+    data["full_pages"] = _wrap(full_page_items(pool, covered, data.get("_pages_budget") or 0))
+    for fragment in (data.get("fragments") or {}).get("items") or []:
+        fragment["in_chapter"] = (fragment["_file_name"], fragment["_page"]) in covered
 
 
 # ── history, actions, image characters ───────────────────────────────────
@@ -366,7 +410,6 @@ def build_answer_data(
     *,
     language: str,
     question: str,
-    conversation_id: str | None,
     conversation_name: str | None,
     conversation_language: str,
     source_language: str | None,
@@ -379,8 +422,10 @@ def build_answer_data(
     chat_history: list[dict] | None,
     previous_suggested_questions: list[str] | None,
     limits: ContextLimits,
+    uploaded_files: list[dict] | None = None,
 ) -> dict:
     labels = _labels(language)
+    files = FileResolver(uploaded_files)
     try:
         chapter = select_chapter(storage_dir, rows, limits.chapter_chars)
     except (OSError, ValueError, TypeError, KeyError) as error:
@@ -396,29 +441,31 @@ def build_answer_data(
     if conversation_name == _UNNAMED_CONVERSATION:
         conversation_name = None
 
-    return {
+    data = {
         "user_prompt": question,
         "conversation_language": conversation_language,
         "source_language": source_language,
         "conversation_name": conversation_name or None,
         "first_reply_without_files": no_files and first_message,
         "chat_without_files": no_files and not first_message,
-        "files": file_items(file_metadata, rows, conversation_id) or None,
+        "files": file_items(file_metadata, rows, files) or None,
         "image_characters": image_characters(chat_history),
         "welcome_message": welcome,
         "wiki": wiki or None,
         "wiki_truncated": bool(wiki) and wiki_truncated,
         "user_wiki": (user_wiki_message or "").strip() or None,
         "chapter": chapter_block(chapter),
-        "full_pages": _wrap(
-            full_page_items(storage_dir, rows, chapter, conversation_id, limits.matched_pages_chars)
-        ),
-        "fragments": _wrap(fragment_items(rows, chapter, language)),
+        "full_pages": None,
+        "fragments": _wrap(fragment_items(rows, files, language)),
         "history": _wrap(history_items(chat_history, language, limits)),
         "previous_actions": _wrap(
             previous_action_items(previous_suggested_questions, welcome_actions, chat_history)
         ),
+        "_page_pool": page_pool(storage_dir, rows, files),
+        "_pages_budget": limits.matched_pages_chars,
     }
+    apply_chapter_coverage(data)
+    return data
 
 
 # ── token budget ─────────────────────────────────────────────────────────
@@ -428,11 +475,15 @@ def _shrink_chapter(data: dict) -> bool:
     chapter = data.get("chapter")
     if not chapter or len(chapter["text"]) <= 2_000:
         return False
-    text, last_page = cut_at_page_boundary(
+    cut = cut_at_page_boundary(
         chapter["text"], int(len(chapter["text"]) * 0.6), chapter["_first_page"]
     )
-    chapter["text"] = text
-    chapter["truncated_after"] = last_page
+    chapter["text"] = cut.text
+    chapter["truncated_after"] = cut.complete_until
+    chapter["truncated_inside"] = cut.partial_page
+    # Pages cut out of the chapter are no longer "in chapter": show them as full
+    # pages again and clear the flags on their fragments.
+    apply_chapter_coverage(data)
     return True
 
 

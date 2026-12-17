@@ -6,14 +6,13 @@ from langchain_core.runnables import RunnableLambda
 
 from shared import describe, rag
 from shared.context_budget import count_tokens
+from shared.prompts.answer_message import TEXTS
 from shared.prompts.assistant import (
-    ANSWER_PROMPT_EN,
     ANSWER_PROMPT_PL,
     ANSWER_SYSTEM_EN,
     ANSWER_SYSTEM_PL,
     get_answer_prompt,
 )
-from shared.prompts.template import placeholders
 from shared.prompts.welcome import WELCOME_SYSTEM_EN, WELCOME_SYSTEM_PL
 
 
@@ -22,16 +21,14 @@ def test_polish_prompt_selected(code):
     assert get_answer_prompt(code) is ANSWER_PROMPT_PL
 
 
-def test_language_variants_share_template_contract_and_cacheable_system():
-    # Same placeholders in both user-message templates; the system part is static,
-    # so the provider's prompt cache can reuse it across requests.
-    assert placeholders(ANSWER_PROMPT_PL.human_template) == placeholders(
-        ANSWER_PROMPT_EN.human_template
-    )
+def test_language_variants_share_message_contract_and_cacheable_system():
+    # Both languages define the same user-message labels; the system part is
+    # plain static text, so the provider's prompt cache can reuse it across requests.
+    assert set(TEXTS["pl"]) == set(TEXTS["en"])
     assert "{{" not in ANSWER_SYSTEM_PL and "{{" not in ANSWER_SYSTEM_EN
-    # Guard against unbounded growth (the full rule set is intentional, see PR notes).
-    assert count_tokens(ANSWER_SYSTEM_PL) < 15000
-    assert count_tokens(ANSWER_SYSTEM_EN) < 10000
+    # Guard against unbounded growth (the full rule set and its examples are intentional).
+    assert count_tokens(ANSWER_SYSTEM_PL) < 20000
+    assert count_tokens(ANSWER_SYSTEM_EN) < 13000
     assert count_tokens(WELCOME_SYSTEM_PL) < 3500
     assert count_tokens(WELCOME_SYSTEM_EN) < 2500
     for system in (ANSWER_SYSTEM_PL, ANSWER_SYSTEM_EN):
@@ -44,6 +41,10 @@ def test_language_variants_share_template_contract_and_cacheable_system():
     assert "three layers" in ANSWER_SYSTEM_EN
     assert "NEVER repeat" not in ANSWER_SYSTEM_EN
     assert "wewnętrznego rejestru" in ANSWER_SYSTEM_PL
+    # Author examples make "style" concrete: a deceased author (faithful craft)
+    # and a living one (broad traits only).
+    for system in (ANSWER_SYSTEM_PL, ANSWER_SYSTEM_EN):
+        assert "Prus" in system and "Stephen King" in system and "Jack Torrance" in system
 
 
 @pytest.mark.parametrize("language", ["pl", "en"])

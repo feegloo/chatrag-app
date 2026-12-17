@@ -170,6 +170,9 @@ class AnswerRequest(BaseModel):
     image_file_paths: list[str] | None = None
     conversation_image_paths: list[str] | None = None
     file_metadata: dict[str, dict] | None = None
+    # [{original_name, stored_name, url}] — url is the exact public link built by
+    # the backend from the original name (or null when no public origin is known).
+    uploaded_files: list[dict] | None = None
     storage_dir: str | None = None
     previous_suggested_questions: list[str] | None = None
     conversation_name: str | None = None
@@ -483,6 +486,7 @@ async def answer(req: AnswerRequest):
             wiki_message=req.wiki_message,
             user_wiki_message=req.user_wiki_message,
             previous_citations=req.previous_citations,
+            uploaded_files=req.uploaded_files,
         )
         answer_preview = (result.get("answer", "") or "")[:200]
         logger.info(

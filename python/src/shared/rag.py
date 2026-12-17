@@ -848,6 +848,9 @@ def answer_with_citations(
     # Used to ensure citation numbers are globally consistent across messages:
     # same source keeps its number, new sources continue from the max seen so far.
     previous_citations: list[dict] | None = None,
+    # Uploaded files from the backend: original_name, stored_name and the exact
+    # public URL (/api/storage/<conversation>/<original name>), or url=None.
+    uploaded_files: list[dict] | None = None,
 ) -> dict:
     import sentry_sdk
     from sentry_sdk import logger as sentry_logger
@@ -941,8 +944,9 @@ def answer_with_citations(
             prompt_vars = _trim_prompt_to_budget(prompt_vars, prompt, max_tokens=text_budget)
             rendered_messages = prompt.format_messages(**prompt_vars)
         else:
-            # Ordinary answers: static system message + templated user message
-            # (shared/prompts/answer_templates, data from shared/answer_context).
+            # Ordinary answers: static system message (shared/prompts/answer_system)
+            # + user message built in Python (shared/prompts/answer_message.py)
+            # from the data assembled by shared/answer_context.py.
             answer_prompt = get_answer_prompt(conversation_language_code)
             language_label = (
                 f"{conversation_language_name} ({conversation_language_code})"
@@ -952,7 +956,6 @@ def answer_with_citations(
             answer_data = build_answer_data(
                 language=answer_prompt.language,
                 question=question,
-                conversation_id=conversation_id,
                 conversation_name=conversation_name,
                 conversation_language=language_label,
                 source_language=_extract_source_language(welcome_messages, file_metadata),
@@ -965,6 +968,7 @@ def answer_with_citations(
                 chat_history=chat_history,
                 previous_suggested_questions=previous_suggested_questions,
                 limits=get_context_limits(),
+                uploaded_files=uploaded_files,
             )
             answer_data = _trim_answer_data_to_budget(
                 answer_prompt, answer_data, text_budget, answer_prompt.language

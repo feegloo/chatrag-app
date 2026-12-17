@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import os
 import re
-from urllib.parse import quote
+import unicodedata
+from dataclasses import dataclass
 
 # Strip storage uniqueness suffix from filenames for display.
 # Mirrors frontend cleanFileName: UUID prefix and 16-char base62 suffix.
@@ -24,16 +24,39 @@ def clean_file_name(name: str) -> str:
     return result
 
 
-def public_file_url(conversation_id: str | None, file_name: str | None) -> str | None:
-    """Absolute link to an uploaded file, served by the backend's /api/storage route.
+@dataclass(frozen=True)
+class FileRef:
+    """How a file is shown in the prompt: its original name and its public link."""
 
-    The backend resolves the original (display) name to the stored name, so the
-    link uses the cleaned name. Returns None when PUBLIC_BASE_URL is not set,
-    which keeps the link out of the prompt instead of inventing a host.
+    title: str
+    url: str | None = None
+
+
+class FileResolver:
+    """Map any name a file goes by (original or stored) to its original name and URL.
+
+    ``uploaded_files`` comes from the backend, which knows both names and builds
+    the exact ``/api/storage/<conversation>/<original name>`` link. Names it does
+    not know fall back to the cleaned display name with no link — a guessed URL
+    could 404 (the stored name does), so none is invented here.
     """
-    base = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
-    if not base or not conversation_id or not file_name:
-        return None
-    conversation = quote(conversation_id, safe="")
-    name = quote(clean_file_name(file_name), safe="")
-    return f"{base}/api/storage/{conversation}/{name}"
+
+    def __init__(self, uploaded_files: list[dict] | None = None):
+        self._refs: dict[str, FileRef] = {}
+        for f in uploaded_files or []:
+            original = (f.get("original_name") or "").strip()
+            if not original:
+                continue
+            ref = FileRef(original, f.get("url") or None)
+            for name in (original, f.get("stored_name")):
+                if name:
+                    self._refs.setdefault(_nfc(name), ref)
+
+    def resolve(self, name: str | None) -> FileRef:
+        if not name:
+            return FileRef("")
+        return self._refs.get(_nfc(name)) or FileRef(clean_file_name(name))
+
+
+def _nfc(name: str) -> str:
+    return unicodedata.normalize("NFC", name)

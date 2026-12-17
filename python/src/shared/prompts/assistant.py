@@ -1,14 +1,12 @@
 """Polish/English prompts for ordinary RAG answers.
 
-Each language is one text file in ``answer_templates/``:
-
-- the part above ``---MSG---`` is the system message — fully static (no
-  placeholders), so the provider's prompt cache can reuse it across requests;
-- the part below is the user message, a Mustache template (see ``template.py``)
-  that opens with the user prompt, carries the context blocks and repeats the
-  prompt at the end.
-
-The data for the user message is built by ``shared.answer_context``.
+- System message (sections 1–5): plain text in ``answer_system/{pl,en}.txt``.
+  It has no placeholders, so the provider's prompt cache can reuse it across
+  requests, and it can be read and edited like a normal document.
+- User message (sections 6–8): assembled in Python by
+  ``answer_message.build_user_message`` from the data built by
+  ``shared.answer_context``. It opens with the user prompt, carries the context
+  blocks and repeats the prompt at the end.
 """
 
 from __future__ import annotations
@@ -18,41 +16,29 @@ from pathlib import Path
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from .template import render
+from .answer_message import build_user_message
 
-_TEMPLATE_DIR = Path(__file__).with_name("answer_templates")
-_MESSAGE_SEPARATOR = "\n---MSG---\n"
+_SYSTEM_DIR = Path(__file__).with_name("answer_system")
 
 
 @dataclass(frozen=True)
 class AnswerPrompt:
     language: str
     system: str
-    human_template: str
+
+    def user_message(self, data: dict) -> str:
+        return build_user_message(data, self.language)
 
     def format_messages(self, data: dict) -> list[BaseMessage]:
         return [
             SystemMessage(content=self.system),
-            HumanMessage(content=render(self.human_template, data).strip()),
+            HumanMessage(content=self.user_message(data).strip()),
         ]
 
 
-def _strip_role_header(text: str, header: str) -> str:
-    text = text.strip()
-    if text.startswith(header):
-        text = text[len(header) :]
-    return text.strip()
-
-
 def load_answer_prompt(language: str) -> AnswerPrompt:
-    raw = (_TEMPLATE_DIR / f"answer_{language}.txt").read_text(encoding="utf-8")
-    if raw.count(_MESSAGE_SEPARATOR) != 1:
-        raise ValueError(f"answer_{language}.txt must contain exactly one ---MSG--- separator")
-    system_part, human_part = raw.split(_MESSAGE_SEPARATOR)
-    system = _strip_role_header(system_part, "[system]")
-    if "{{" in system:
-        raise ValueError(f"answer_{language}.txt: the system part must stay static (cacheable)")
-    return AnswerPrompt(language, system, _strip_role_header(human_part, "[human]") + "\n")
+    system = (_SYSTEM_DIR / f"{language}.txt").read_text(encoding="utf-8").strip()
+    return AnswerPrompt(language, system)
 
 
 ANSWER_PROMPT_PL = load_answer_prompt("pl")
