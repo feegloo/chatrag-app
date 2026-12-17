@@ -32,7 +32,6 @@ TEXTS: dict[str, dict[str, str]] = {
         "pages": "stron: {value}",
         "link": "Link: {value}",
         "metadata": "Metadane: {value}",
-        "pdf_links": "Linki w dokumencie: {value}",
         "more_files": "[… i jeszcze plików: {n}]",
         "image_characters": "== Postacie na obrazach ==",
         "welcome": "== Welcome message ==",
@@ -42,7 +41,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "chapter": "== Pełny rozdział: {title} (s. {pages}) ==",
         "chapter_truncated_after": "[ucięte po s. {page} - dalszej części rozdziału nie znasz]",
         "chapter_truncated_inside": "[ucięte w trakcie s. {page} - dalszej części rozdziału nie znasz]",
-        "full_pages": "== Pełne strony ==",
+        "full_pages": "== Pełne strony z fragmentami ==",
         "page_label": "[{file}, s. {page}]",
         "fragments": "== Dopasowane fragmenty (od najlepszego) ==",
         "fragment_page": "s. {page}",
@@ -85,7 +84,6 @@ TEXTS: dict[str, dict[str, str]] = {
         "pages": "pages: {value}",
         "link": "Link: {value}",
         "metadata": "Metadata: {value}",
-        "pdf_links": "Links in the document: {value}",
         "more_files": "[… and {n} more files]",
         "image_characters": "== Characters in images ==",
         "welcome": "== Welcome message ==",
@@ -99,7 +97,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "chapter_truncated_inside": (
             "[truncated in the middle of p. {page} - you do not know the rest of the chapter]"
         ),
-        "full_pages": "== Full pages ==",
+        "full_pages": "== Full pages around the fragments ==",
         "page_label": "[{file}, p. {page}]",
         "fragments": "== Matched fragments (best first) ==",
         "fragment_page": "p. {page}",
@@ -157,7 +155,6 @@ def _files(data: dict, t: dict) -> list[str]:
                 facts,
                 t["link"].format(value=f["file_url"]) if f.get("file_url") else None,
                 t["metadata"].format(value=f["metadata"]) if f.get("metadata") else None,
-                t["pdf_links"].format(value=f["pdf_hyperlinks"]) if f.get("pdf_hyperlinks") else None,
             )
         )
     if len(files) > MAX_FILES_LISTED:
@@ -183,12 +180,10 @@ def _full_pages(data: dict, t: dict) -> str | None:
     items = (data.get("full_pages") or {}).get("items") or []
     if not items:
         return None
-    pages = []
-    for p in items:
-        label = t["page_label"].format(file=p["file_title"], page=p["page"])
-        if p.get("file_url"):
-            label += f" {p['file_url']}#page={p['page']}"
-        pages.append(_lines(label, p["text"]))
+    pages = [
+        _lines(t["page_label"].format(file=p["file_title"], page=p["page"]), p["text"])
+        for p in items
+    ]
     return _lines(t["full_pages"], "\n\n".join(pages))
 
 
@@ -205,8 +200,7 @@ def _fragments(data: dict, t: dict) -> str | None:
                 t["fragment_page"].format(page=f["page"]) if f.get("page") else None,
                 f.get("chapter_title"),
                 t["in_chapter"] if f.get("in_chapter") else None,
-                f"HNSW {f['hnsw']}",
-                f"cosine {f['cosine']}" if f.get("cosine") else None,
+                f"cosine similarity {f['cosine']}",
             )
             if part
         )
@@ -248,9 +242,15 @@ def build_user_message(data: dict, language: str) -> str:
         t["first_reply_without_files"] if data.get("first_reply_without_files") else None,
         t["chat_without_files"] if data.get("chat_without_files") else None,
     )
+    # Matched fragments open the context, right after the prompt: they are the
+    # places in the material closest to it. Then their pages and the chapter as
+    # plain text; the file block (the only place with the file link) follows.
     context = _join(
         [
             t["context"],
+            _fragments(data, t),
+            _full_pages(data, t),
+            _chapter(data, t),
             *_files(data, t),
             _block(t["image_characters"], data.get("image_characters")),
             _block(t["welcome"], data.get("welcome_message")),
@@ -260,9 +260,6 @@ def build_user_message(data: dict, language: str) -> str:
                 t["wiki_truncated"] if data.get("wiki_truncated") else None,
             ),
             _block(t["user_wiki"], data.get("user_wiki")),
-            _chapter(data, t),
-            _full_pages(data, t),
-            _fragments(data, t),
             _history(data, t),
             _previous_actions(data, t),
         ]

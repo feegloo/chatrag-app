@@ -5,7 +5,8 @@ Turns retrieved rows and stored artifacts into the structured dict rendered by
 
 - every block is optional - empty blocks are ``None`` and disappear from the prompt;
 - files are shown by their original name with the exact link built by the
-  backend (``uploaded_files``); unknown files get no link rather than a guessed one;
+  backend (``uploaded_files``), given once in the file block; pages and fragments
+  carry text only; unknown files get no link rather than a guessed one;
 - a matched page is left out of "full pages" - and its fragments are flagged
   ``in_chapter`` - only when the chapter text actually kept holds that whole
   page (boundary pages and pages cut by the budget are partial);
@@ -67,16 +68,23 @@ _LANGUAGE_TAG_RE = re.compile(r"\[language\][a-z]{2,3}\[/language\]", re.IGNOREC
 _IMAGE_CHARACTERS_RE = re.compile(r"\[Image characters: (\[.*?\])\]")
 _UNNAMED_CONVERSATION = "(unnamed conversation)"
 _MAX_PREVIOUS_ACTIONS = 100
-_MAX_PDF_LINKS = 30
 
 
 def _labels(language: str) -> dict[str, str]:
     return _LABELS["pl" if language == "pl" else "en"]
 
 
-def hnsw_score(row: dict) -> float:
-    """L2 distance → score in [0, 1]: 1 = identical, 0 = maximally distant."""
-    return max(0.0, 1.0 - float(row.get("distance") or 0) / 2.0)
+def cosine_similarity(row: dict) -> float:
+    """Cosine similarity of the prompt's and the chunk's embeddings, in [-1, 1].
+
+    Hybrid retrieval computes it from the stored embeddings. Otherwise it follows
+    exactly from pgvector's squared L2 distance: embeddings are unit length (OpenAI
+    returns them normalised), so |a - b|^2 = 2 - 2 cos and cos = 1 - d / 2. This is
+    the same number the old prompt labelled "HNSW".
+    """
+    if row.get("cosine_similarity") is not None:
+        return float(row["cosine_similarity"])
+    return 1.0 - float(row.get("distance") or 0) / 2.0
 
 
 # ── files ────────────────────────────────────────────────────────────────
@@ -124,14 +132,6 @@ def _file_type(display_name: str, meta: dict) -> str:
     return ext or str(meta.get("file_type") or "").upper() or "?"
 
 
-def _pdf_links(meta: dict) -> str | None:
-    links = meta.get("pdf_hyperlinks")
-    if not isinstance(links, dict) or not links:
-        return None
-    pairs = list(links.items())[:_MAX_PDF_LINKS]
-    return "; ".join(f"{text} → {url}" for text, url in pairs)
-
-
 def file_items(
     file_metadata: dict[str, dict] | None, rows: list[dict], files: FileResolver
 ) -> list[dict]:
@@ -156,7 +156,6 @@ def file_items(
             "pages": meta.get("page_count") or None,
             "file_url": ref.url,
             "metadata": " | ".join(details) or None,
-            "pdf_hyperlinks": _pdf_links(meta),
         }
     return list(items.values())
 
@@ -257,13 +256,7 @@ def page_pool(
     for name, page, text in matched_page_texts(storage_dir, rows):
         ref = files.resolve(name)
         pool.append(
-            {
-                "_file_name": name,
-                "page": page,
-                "file_title": ref.title,
-                "file_url": ref.url,
-                "text": text,
-            }
+            {"_file_name": name, "page": page, "file_title": ref.title, "text": text}
         )
     return pool
 
@@ -314,12 +307,7 @@ def fragment_items(rows: list[dict], files: FileResolver, language: str) -> list
                 "page": page if page else None,
                 "chapter_title": chapter_title,
                 "in_chapter": False,
-                "hnsw": f"{hnsw_score(row):.2f}",
-                "cosine": (
-                    f"{row['cosine_similarity']:.2f}"
-                    if row.get("cosine_similarity") is not None
-                    else None
-                ),
+                "cosine": f"{cosine_similarity(row):.2f}",
                 "text": (row.get("text") or "").strip(),
                 "_file_name": row.get("file_name"),
                 "_page": int(page) if page else None,

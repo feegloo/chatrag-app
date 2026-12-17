@@ -8,6 +8,7 @@ import pytest
 from shared.answer_context import (
     build_answer_data,
     close_open_fence,
+    cosine_similarity,
     image_characters,
     previous_action_items,
     trim_to_budget,
@@ -110,7 +111,7 @@ def test_files_use_original_name_and_backend_url(tmp_path):
     assert file["file_title"] == "Lalka prus.pdf" and file["file_url"] == URL
     assert file["author"] == "Bolesław Prus" and file["pages"] == 470
     assert {f["file_title"] for f in data["fragments"]["items"]} == {"Lalka prus.pdf"}
-    assert all(p["file_url"] == URL for p in data["full_pages"]["items"])
+    assert not any("file_url" in p for p in data["full_pages"]["items"])  # link only once
 
 
 def test_unknown_files_get_no_guessed_link(tmp_path):
@@ -138,7 +139,13 @@ def test_only_pages_fully_in_chapter_are_deduplicated(tmp_path):
     assert [p["page"] for p in data["full_pages"]["items"]] == [331, 334]
     assert _flags(data) == {335: True, 334: False, 337: True, 331: False}
     first = data["fragments"]["items"][0]
-    assert first["hnsw"] == "0.58" and first["cosine"] is None
+    assert first["cosine"] == "0.58" and data["fragments"]["items"][3]["cosine"] == "0.51"
+
+
+def test_cosine_similarity_from_squared_l2_or_hybrid_value():
+    # pgvector returns squared L2; for unit-length embeddings cos = 1 - d / 2.
+    assert cosine_similarity({"distance": 0.84}) == pytest.approx(0.58)
+    assert cosine_similarity({"distance": 0.84, "cosine_similarity": 0.61}) == 0.61
 
 
 def test_page_is_covered_ignores_layout_but_not_missing_text():
@@ -258,11 +265,16 @@ def test_user_message_order_links_and_empty_blocks(tmp_path, prompt):
     _, human = (m.content for m in prompt.format_messages(data))
     ending = "reputacji?”" if prompt.language == "pl" else 'reputacji?"'
     assert human.startswith("=== 6.") and human.rstrip().endswith(ending)
-    order = [human.index(marker) for marker in ("=== 6.", "=== 7.", "== Wiki ==", "=== 8.")]
-    assert order == sorted(order)
+    pl = prompt.language == "pl"
+    markers = ["=== 6.", "=== 7.", "== Dopasowane" if pl else "== Matched",
+               "== Pełne strony" if pl else "== Full pages", "== Pełny rozdział" if pl else "== Full chapter",
+               "== Plik" if pl else "== File", "== Wiki ==", "=== 8."]
+    order = [human.index(marker) for marker in markers]
+    assert order == sorted(order)  # prompt, then fragments, pages, chapter, file, the rest
     assert "== Mapa wiedzy" not in human and "== User knowledge" not in human
-    assert "[source:1] Lalka prus.pdf" in human
-    assert f"{URL}#page=334" in human and STORED not in human
+    assert "[source:1] Lalka prus.pdf" in human and "cosine similarity 0.58" in human
+    assert human.count(URL) == 1 and "#page=" not in human and STORED not in human
+    assert "Linki w dokumencie" not in human and "Links in the document" not in human
     assert ("w rozdziale" if prompt.language == "pl" else "in chapter") in human
     assert "_file_name" not in human and "None" not in human
 
