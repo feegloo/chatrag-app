@@ -2,13 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import ChatMessage from '../../src/components/ChatMessage.vue'
-import { editConversationMessage } from '../../src/api'
+import { deleteConversationResponse, editConversationMessage } from '../../src/api'
 import { homeLang } from '../../src/i18n/homeLocale'
 import { vDropdownHideSpy } from '../setup'
 
 vi.mock('../../src/api', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>
-  return { ...actual, editConversationMessage: vi.fn(), getStorageUrl: (_cid: string, name: string) => `/files/${name}` }
+  return { ...actual, deleteConversationResponse: vi.fn(), editConversationMessage: vi.fn(), getStorageUrl: (_cid: string, name: string) => `/files/${name}` }
 })
 
 // Stub the database so MessageContent.vue's restoreChecklistState() calls don't
@@ -30,6 +30,45 @@ function baseProps() {
 }
 
 describe('ChatMessage', () => {
+  it('requires confirmation, supports cancel and removes the returned pair only after success', async () => {
+    const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, msg: { id: 'answer1234567890', role: 'assistant', content: 'Keep until confirmed' } } })
+    await wrapper.get('.message-delete-button').trigger('click')
+    expect(wrapper.get('[role="alertdialog"]').text()).toContain('prompt')
+    expect(deleteConversationResponse).not.toHaveBeenCalled()
+    const buttons = wrapper.get('[role="alertdialog"]').findAll('button')
+    await buttons[1].trigger('click')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(deleteConversationResponse).not.toHaveBeenCalled()
+    await wrapper.get('.message-delete-button').trigger('click')
+    vi.mocked(deleteConversationResponse).mockResolvedValueOnce({ deletedIds: ['answer1234567890', 'prompt1234567890'] })
+    await wrapper.get('.message-delete-confirm-button').trigger('click')
+    await flushPromises()
+    expect(deleteConversationResponse).toHaveBeenLastCalledWith('abc123', 'answer1234567890')
+    expect(wrapper.emitted('message-deleted')?.[0]).toEqual([{ deletedIds: ['answer1234567890', 'prompt1234567890'] }])
+    wrapper.unmount()
+  })
+
+  it('keeps the message and confirmation on deletion failure, allowing a retry', async () => {
+    const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, msg: { id: 'answer1234567890', role: 'assistant', content: 'Still visible' } } })
+    await wrapper.get('.message-delete-button').trigger('click')
+    vi.mocked(deleteConversationResponse).mockRejectedValueOnce(new Error('Network failed'))
+    await wrapper.get('.message-delete-confirm-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).not.toBe('')
+    expect(wrapper.text()).toContain('Still visible')
+    expect(wrapper.emitted('message-deleted')).toBeUndefined()
+    expect(wrapper.get('.message-delete-confirm-button').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('never offers response deletion for user messages, inherited messages or read-only views', () => {
+    for (const extra of [{ canEdit: false }, { msg: { id: 'prompt1234567890', role: 'user' as const, content: 'Prompt' } }, { msg: { id: 'answer1234567890', role: 'assistant' as const, content: 'Inherited', isParentMessage: true } }, { asking: true }]) {
+      const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, msg: { id: 'answer1234567890', role: 'assistant', content: 'Answer' }, ...extra } })
+      expect(wrapper.find('.message-delete-button').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  })
+
   it('edits the raw Markdown, saves only on request, and retains citation markers', async () => {
     const content = '## Episode\nText [source:4]'
     const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, msg: { id: 'message123456789', role: 'assistant', content } } })
