@@ -1,0 +1,35 @@
+name: Inspect SQL readiness
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sql-readiness-check.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read SQL state and application connection destination
+        run: |
+          python3 - <<'PY'
+          import json,os,subprocess
+          from urllib.parse import urlparse
+          def gc(*args):
+              result=subprocess.run(['gcloud',*args,'--project='+os.environ['PROJECT_ID'],'--format=json','--quiet'],capture_output=True,text=True)
+              if result.returncode: return {'error':result.stderr[-500:]}
+              return json.loads(result.stdout)
+          sql=gc('sql','instances','describe','chatrag-db-instance')
+          print('SQL_STATE='+json.dumps({k:sql.get(k) for k in ('state','ipAddresses','error')} | {'activationPolicy':sql.get('settings',{}).get('activationPolicy')}))
+          print('SQL_OPERATIONS='+json.dumps(gc('sql','operations','list','--instance=chatrag-db-instance','--limit=5')))
+          service=gc('run','services','describe','chatrag','--region=europe-west1')
+          container=service.get('spec',{}).get('template',{}).get('spec',{}).get('containers',[{}])[0]
+          settings={e['name']:e.get('value','') for e in container.get('env',[])}
+          print('API_CONNECTION='+json.dumps({'database_host':urlparse(settings.get('DATABASE_URL','')).hostname,'vpc':service.get('spec',{}).get('template',{}).get('metadata',{}).get('annotations',{}).get('run.googleapis.com/network-interfaces'),'revision':service.get('status',{}).get('latestReadyRevisionName')}))
+          PY
