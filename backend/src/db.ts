@@ -1,4 +1,5 @@
 import { Pool, QueryResultRow } from 'pg'
+import { MESSAGE_SCHEMA_SQL } from './message-schema.js'
 import { config } from './config.js'
 
 export const pool = new Pool({
@@ -14,7 +15,19 @@ pool.on('error', (err) => {
 })
 
 export async function query<T extends QueryResultRow = QueryResultRow>(sql: string, params: unknown[] = []) {
+  if (sql.includes('conversation_messages')) await ensureMessageSchema()
   return pool.query<T>(sql, params)
+}
+
+let messageSchema: Promise<unknown> | undefined
+function ensureMessageSchema(): Promise<unknown> {
+  if (!messageSchema) {
+    messageSchema = pool.query(MESSAGE_SCHEMA_SQL).catch((error) => {
+      messageSchema = undefined
+      throw error
+    })
+  }
+  return messageSchema
 }
 
 // Indexes used by the /debug page. Kept idempotent so it's safe to run on

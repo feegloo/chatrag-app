@@ -20,6 +20,7 @@ import {
   insertConversationMessage,
   getMessageById,
   editConversationMessage,
+  deleteConversationResponse,
   updateFileMetadata,
   resolveUserByFingerprint,
   getThreadsForMessage,
@@ -901,6 +902,30 @@ conversationsRouter.patch('/conversations/:conversationId/messages/:messageId', 
   emitConversationEvent(conversationId, { event: 'message_updated', data: { messageId } })
   ctx.set('Cache-Control', 'private, no-store')
   ctx.body = { id: messageId, content }
+})
+
+conversationsRouter.delete('/conversations/:conversationId/messages/:messageId', async (ctx) => {
+  const { conversationId, messageId } = ctx.params
+  const role = await resolveConversationRole(conversationId, getConversationToken(ctx), ctx.get('x-conversation-share-token'))
+  if (role !== 'owner' && role !== 'editor' && role !== 'participant') {
+    ctx.status = 403
+    ctx.body = { error: 'A valid conversation edit credential is required' }
+    return
+  }
+  if (!SHORT_ID_RE.test(messageId)) {
+    ctx.status = 400
+    ctx.body = { error: 'Invalid message ID' }
+    return
+  }
+  const deletedIds = await deleteConversationResponse(conversationId, messageId)
+  if (!deletedIds.length) {
+    ctx.status = 404
+    ctx.body = { error: 'Response not found in this conversation' }
+    return
+  }
+  emitConversationEvent(conversationId, { event: 'message_deleted', data: { deletedIds } })
+  ctx.set('Cache-Control', 'private, no-store')
+  ctx.body = { deletedIds }
 })
 
 const batchSchema = z.object({

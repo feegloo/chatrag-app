@@ -85,9 +85,9 @@ export async function getConversation(id: string, _role: ConversationRole = 'vie
       [fileOwner],
     ),
     query<ConversationMessageRecord>(
-      `SELECT id, conversation_id, role, content, citations_json, user_id, created_at
+      `SELECT id, conversation_id, role, content, citations_json, user_id, created_at, deleted, prompt_message_id
        FROM conversation_messages
-       WHERE conversation_id = $1 AND is_internal = FALSE
+       WHERE conversation_id = $1 AND is_internal = FALSE AND deleted = FALSE
        ORDER BY created_at ASC`,
       [id],
     ),
@@ -114,16 +114,16 @@ export async function getConversation(id: string, _role: ConversationRole = 'vie
       query<Pick<ConversationMessageRecord, 'content'>>(
         `SELECT content
          FROM conversation_messages
-         WHERE conversation_id = $1 AND role = 'assistant'
+         WHERE conversation_id = $1 AND role = 'assistant' AND deleted = FALSE
            AND citations_json::text LIKE '%_uploadedFileNames%'
          ORDER BY created_at ASC`,
         [parentConvId],
       ),
       conversation.parent_message_id
         ? query<ConversationMessageRecord>(
-            `SELECT id, conversation_id, role, content, citations_json, user_id, created_at
+            `SELECT id, conversation_id, role, content, citations_json, user_id, created_at, deleted, prompt_message_id
              FROM conversation_messages
-             WHERE id = $1`,
+             WHERE id = $1 AND deleted = FALSE`,
             [conversation.parent_message_id],
           )
         : Promise.resolve(null),
@@ -314,6 +314,8 @@ export async function insertConversationMessage(params: {
    * wiki / "idea file" that the assistant consults but never displays.
    */
   isInternal?: boolean
+  /** Exact user prompt that produced this response. */
+  promptMessageId?: string
   /** Discriminator for internal messages (e.g., 'wiki'). */
   internalKind?: string
 }): Promise<string> {
@@ -321,8 +323,8 @@ export async function insertConversationMessage(params: {
   const isInternal = params.isInternal === true
   const internalKind = isInternal ? (params.internalKind ?? null) : null
   await query(
-    `INSERT INTO conversation_messages (id, conversation_id, role, content, citations_json, user_id, is_internal, internal_kind)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
+    `INSERT INTO conversation_messages (id, conversation_id, role, content, citations_json, user_id, is_internal, internal_kind, prompt_message_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9)`,
     [
       id,
       params.conversationId,
@@ -332,6 +334,7 @@ export async function insertConversationMessage(params: {
       params.userId ?? 0,
       isInternal,
       internalKind,
+      params.promptMessageId ?? null,
     ],
   )
   // Internal messages must not surface in tab-sync streams — they exist
@@ -425,19 +428,37 @@ export async function editConversationMessage(
 ): Promise<boolean> {
   const result = await query(
     `UPDATE conversation_messages SET content = $3
-     WHERE id = $1 AND conversation_id = $2 AND content = $4 AND is_internal = FALSE
+     WHERE id = $1 AND conversation_id = $2 AND content = $4 AND is_internal = FALSE AND deleted = FALSE
      RETURNING id`,
     [messageId, conversationId, content, originalContent],
   )
   return result.rows.length > 0
 }
 
+
+/** Soft-delete a response and its explicitly linked prompt in one SQL statement. */
+export async function deleteConversationResponse(conversationId: string, messageId: string): Promise<string[]> {
+  const result = await query<{ id: string }>(
+    `WITH target AS (
+       SELECT id, prompt_message_id FROM conversation_messages
+       WHERE id = $1 AND conversation_id = $2 AND role = 'assistant' AND is_internal = FALSE
+     )
+     UPDATE conversation_messages m SET deleted = TRUE
+     WHERE m.conversation_id = $2 AND m.is_internal = FALSE
+       AND (m.id IN (SELECT id FROM target)
+         OR (m.role = 'user' AND m.id IN (SELECT prompt_message_id FROM target)))
+     RETURNING m.id`,
+    [messageId, conversationId],
+  )
+  return result.rows.map(row => row.id)
+}
+
 export async function getMessageById(messageId: string) {
   const msgResult = await query<ConversationMessageRecord & { display_name: string | null }>(
-    `SELECT m.id, m.conversation_id, m.role, m.content, m.citations_json, c.display_name
+    `SELECT m.id, m.conversation_id, m.role, m.content, m.citations_json, m.deleted, m.prompt_message_id, c.display_name
      FROM conversation_messages m
      JOIN conversations c ON c.id = m.conversation_id
-     WHERE m.id = $1`,
+     WHERE m.id = $1 AND m.is_internal = FALSE`,
     [messageId],
   )
   return msgResult.rows[0] || null
@@ -520,7 +541,7 @@ export async function getThreadsForMessage(messageId: string) {
             COUNT(m.id)::int as message_count,
             COALESCE(MAX(m.user_id), 0) as last_user_id
      FROM conversations c
-     LEFT JOIN conversation_messages m ON m.conversation_id = c.id
+     LEFT JOIN conversation_messages m ON m.conversation_id = c.id AND m.deleted = FALSE AND m.is_internal = FALSE
      WHERE c.parent_message_id = $1
      GROUP BY c.id
      ORDER BY c.created_at ASC`,
@@ -537,7 +558,7 @@ export async function getThreadReplyCount(messageId: string): Promise<number> {
     `SELECT COUNT(*)::text as count
      FROM conversation_messages m
      JOIN conversations c ON c.id = m.conversation_id
-     WHERE c.parent_message_id = $1 AND m.is_internal = FALSE`,
+     WHERE c.parent_message_id = $1 AND m.is_internal = FALSE AND m.deleted = FALSE`,
     [messageId],
   )
   return parseInt(result.rows[0]?.count || '0', 10)
@@ -554,7 +575,7 @@ export async function getThreadReplyCountsForMessages(
   const result = await query<{ parent_message_id: string; count: string }>(
     `SELECT c.parent_message_id, COUNT(m.id)::text as count
      FROM conversations c
-     JOIN conversation_messages m ON m.conversation_id = c.id
+     JOIN conversation_messages m ON m.conversation_id = c.id AND m.deleted = FALSE AND m.is_internal = FALSE
      WHERE c.parent_message_id IN (${placeholders})
      GROUP BY c.parent_message_id`,
     messageIds,
@@ -575,7 +596,7 @@ export async function getThreadsForConversation(conversationId: string) {
             COUNT(m.id)::int as message_count,
             COALESCE(MAX(m.user_id), 0) as last_user_id
      FROM conversations c
-     LEFT JOIN conversation_messages m ON m.conversation_id = c.id
+     LEFT JOIN conversation_messages m ON m.conversation_id = c.id AND m.deleted = FALSE AND m.is_internal = FALSE
      WHERE c.parent_conversation_id = $1
      GROUP BY c.id
      ORDER BY c.created_at ASC`,
@@ -592,7 +613,7 @@ export async function getConversationThreadReplyCount(conversationId: string): P
     `SELECT COUNT(m.id)::text as count
      FROM conversation_messages m
      JOIN conversations c ON c.id = m.conversation_id
-     WHERE c.parent_conversation_id = $1 AND m.is_internal = FALSE`,
+     WHERE c.parent_conversation_id = $1 AND m.is_internal = FALSE AND m.deleted = FALSE`,
     [conversationId],
   )
   return parseInt(result.rows[0]?.count || '0', 10)

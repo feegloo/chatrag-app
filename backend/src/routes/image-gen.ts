@@ -135,6 +135,7 @@ async function finalizeGeneratedImage(params: {
     conversationId,
     role: 'assistant',
     content: answer,
+    promptMessageId: params.userMessageId,
     citations: {
       _generatedImageDescription: result.image_prompt,
       _imageCharacters: characters,

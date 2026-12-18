@@ -142,6 +142,7 @@
             :is-owner="status.role === 'owner' || status.role === 'editor'"
             :can-edit="canEditConversationMessages(status) && status.status === 'ready' && originalMessages.size === 0 && !isTranslating"
             @message-edited="onMessageEdited"
+            @message-deleted="onMessageDeleted"
             @select-question="
               (q: string) => {
                 question = q
@@ -459,6 +460,10 @@ watch(sseEvent, (evt) => {
       totalPages.value = (evt.data.total as number) ?? totalPages.value
       break
     case 'visibility_changed':
+      loadConversation()
+      break
+    case 'message_deleted':
+      onMessageDeleted({ deletedIds: (evt.data.deletedIds || []) as string[] })
       loadConversation()
       break
     case 'message_updated':
@@ -815,6 +820,13 @@ async function doLoadConversation() {
   if (initialMessageCount.value === Infinity) {
     initialMessageCount.value = messages.value.length
   }
+}
+
+function onMessageDeleted(result: { deletedIds: string[] }) {
+  const deleted = new Set(result.deletedIds)
+  messages.value = messages.value.filter(message => !message.id || !deleted.has(message.id))
+  for (const id of deleted) void clearStoredMessageTranslations(id)
+  window.dispatchEvent(new CustomEvent('conversation-updated'))
 }
 
 function onMessageEdited(updated: { id: string; content: string }) {

@@ -753,6 +753,11 @@ export async function setConversationVisibility(conversationId: string, isPublic
   return response.data as { conversationId: string; isPublic: boolean }
 }
 
+export async function deleteConversationResponse(conversationId: string, messageId: string): Promise<{ deletedIds: string[] }> {
+  const response = await api.delete(`/conversations/${conversationId}/messages/${messageId}`, { headers: authHeaders(conversationId) })
+  return response.data
+}
+
 /** Edit the canonical Markdown without changing citations, IDs, or reply threads. */
 export async function editConversationMessage(
   conversationId: string,

@@ -106,8 +106,12 @@
             @change="onUploadFilesChange"
           />
         </template>
+        <AppButton v-if="deletable && !editing" class="msg-action-btn message-delete-button" title="Delete" @click="confirmDelete = true; deleteError = ''">
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" /></svg>
+          Delete
+        </AppButton>
         <AppButton
-          v-if="editable || editing"
+          v-if="(editable || editing) && !confirmDelete"
           class="msg-action-btn message-edit-button"
           :disabled="saving || (editing && (!draft.trim() || draft === originalContent))"
           :title="editing ? editLabels.save : editLabels.edit"
@@ -121,6 +125,12 @@
         </AppButton>
       </div>
 
+      <div v-if="confirmDelete" class="message-delete-confirm" role="alertdialog" aria-modal="false" aria-label="Delete message?" @keydown.esc="!deleting && (confirmDelete = false)">
+        <p>{{ homeLang === 'pl' ? 'Usunąć odpowiedź i powiązany prompt z konwersacji? Link do odpowiedzi pozostanie dostępny.' : 'Delete this response and its linked prompt from the conversation? The response link will remain available.' }}</p>
+        <AppButton class="message-delete-confirm-button" :disabled="deleting" @click="deleteMessage">{{ deleting ? 'Deleting…' : 'Delete' }}</AppButton>
+        <AppButton :disabled="deleting" @click="confirmDelete = false; deleteError = ''">{{ homeLang === 'pl' ? 'Anuluj' : 'Cancel' }}</AppButton>
+        <p v-if="deleteError" role="alert">{{ deleteError }}</p>
+      </div>
       <div v-if="editing" class="message-editor">
         <textarea
           ref="editorInput"
@@ -402,7 +412,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ChatMessage, ConversationStatus } from '../api'
-import { editConversationMessage, getStorageUrl } from '../api'
+import { deleteConversationResponse, editConversationMessage, getStorageUrl } from '../api'
 import { getUserId } from '../utils/fingerprint'
 import { appReady } from '../composables/appReady'
 import { homeLang } from '../i18n/homeLocale'
@@ -469,9 +479,28 @@ const emit = defineEmits<{
   'show-wiki': []
   'show-c4': []
   'toggle-visibility': []
+  'message-deleted': [result: { deletedIds: string[] }]
   'message-edited': [message: { id: string; content: string }]
 }>()
 
+const deleting = ref(false)
+const deleteError = ref('')
+const confirmDelete = ref(false)
+const deletable = computed(() => editable.value && props.msg.role === 'assistant' && !deleting.value)
+async function deleteMessage() {
+  if (!deletable.value) return
+  deleting.value = true
+  deleteError.value = ''
+  try {
+    const result = await deleteConversationResponse(props.conversationId, props.msg.id!)
+    confirmDelete.value = false
+    emit('message-deleted', result)
+  } catch {
+    deleteError.value = homeLang.value === 'pl' ? 'Nie udało się usunąć wiadomości. Spróbuj ponownie.' : 'Could not delete the message. Please try again.'
+  } finally {
+    deleting.value = false
+  }
+}
 const editing = ref(false)
 const saving = ref(false)
 const draft = ref('')
@@ -1094,6 +1123,10 @@ function navigateFilePreview(delta: number) {
 </script>
 
 <style scoped>
+.message-delete-confirm { padding: 12px; margin: 8px 0; border: 1px solid #ef444466; border-radius: 8px; }
+.message-delete-confirm p { margin: 0 0 10px; }
+.message-delete-button, .message-delete-confirm-button { color: #fca5a5; }
+
 /* The message is a flex item whose normal width is determined by its content.
    A textarea alone has a small intrinsic width, so expand its bubble explicitly. */
 .message.is-editing {

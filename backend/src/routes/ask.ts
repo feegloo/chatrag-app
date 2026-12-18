@@ -264,6 +264,7 @@ askRouter.post('/ask', async (ctx) => {
     conversationId,
     role: 'assistant',
     content: payload.answer || '',
+    promptMessageId: userMsgId,
     citations: payload.citations || [],
   })
 
