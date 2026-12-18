@@ -85,7 +85,10 @@ export async function getConversation(id: string, _role: ConversationRole = 'vie
       [fileOwner],
     ),
     query<ConversationMessageRecord>(
-      `SELECT id, conversation_id, role, content, citations_json, user_id, created_at, deleted, prompt_message_id
+      `SELECT id, conversation_id, role, content, citations_json, user_id, created_at, deleted, prompt_message_id,
+         id = (SELECT id FROM conversation_messages
+               WHERE conversation_id = $1 AND role = 'assistant' AND is_internal = FALSE
+               ORDER BY created_at, id LIMIT 1) AS is_introduction
        FROM conversation_messages
        WHERE conversation_id = $1 AND is_internal = FALSE AND deleted = FALSE
        ORDER BY created_at ASC`,

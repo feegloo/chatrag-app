@@ -55,6 +55,7 @@ export type ConversationMessageRecord = {
   conversation_id: string
   role: 'user' | 'assistant'
   content: string
+  is_introduction?: boolean
   deleted?: boolean
   prompt_message_id?: string | null
   citations_json: MessageCitations | null
