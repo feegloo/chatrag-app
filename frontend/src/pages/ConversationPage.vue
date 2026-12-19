@@ -142,7 +142,8 @@
             :is-owner="status.role === 'owner' || status.role === 'editor'"
             :can-edit="canEditConversationMessages(status) && status.status === 'ready' && originalMessages.size === 0 && !isTranslating"
             @message-edited="onMessageEdited"
-            @message-deleted="onMessageDeleted"
+            @message-state-changed="onMessageStateChanged"
+            @message-moved="loadConversation"
             @select-question="
               (q: string) => {
                 question = q
@@ -463,7 +464,14 @@ watch(sseEvent, (evt) => {
       loadConversation()
       break
     case 'message_deleted':
-      onMessageDeleted({ deletedIds: (evt.data.deletedIds || []) as string[] })
+      onMessageStateChanged({ ids: (evt.data.deletedIds || []) as string[], deleted: true })
+      loadConversation()
+      break
+    case 'message_state_changed':
+      onMessageStateChanged({ ids: (evt.data.ids || []) as string[], deleted: Boolean(evt.data.deleted) })
+      loadConversation()
+      break
+    case 'message_moved':
       loadConversation()
       break
     case 'message_updated':
@@ -772,18 +780,20 @@ async function doLoadConversation() {
     const serverMessages = response.messages || []
     const stableServerMessages = copyWithStableRenderKeys(serverMessages, existingRenderKeysById)
     if (originalMessages.value.size > 0) {
-      // In translated mode: preserve translated content for existing messages
-      // Update originals with fresh server data
-      originalMessages.value.forEach((_, i) => {
-        if (stableServerMessages[i]) {
-          originalMessages.value.set(i, stableServerMessages[i].content)
-        }
+      // Another tab can reorder turns while this view is translated. Keep
+      // translations attached to message IDs, never their previous positions.
+      const translations = new Map<string, string>()
+      messages.value.forEach((message, index) => {
+        if (message.id && originalMessages.value.has(index)) translations.set(message.id, message.content)
       })
-      // Append any new messages from server (not yet translated)
-      for (let i = messages.value.length; i < stableServerMessages.length; i++) {
-        messages.value.push(stableServerMessages[i])
-      }
-    } else if (stableServerMessages.length !== messages.value.length) {
+      originalMessages.value.clear()
+      messages.value = stableServerMessages.map((message, index) => {
+        const translated = message.id ? translations.get(message.id) : undefined
+        if (translated === undefined) return message
+        originalMessages.value.set(index, message.content)
+        return { ...message, content: translated }
+      })
+    } else if (stableServerMessages.length !== messages.value.length || stableServerMessages.some((message, index) => message.id !== messages.value[index]?.id)) {
       // On initial page load (no messages yet): pre-apply any stored translations
       // so the first render is already in the user's chosen language, preventing
       // the visible flicker from original → translated content on refresh.
@@ -809,7 +819,13 @@ async function doLoadConversation() {
       for (let i = 0; i < stableServerMessages.length; i++) {
         const srv = stableServerMessages[i]
         const local = messages.value[i]
-        if (srv.id === local.id) local.content = srv.content
+        if (srv.id === local.id) {
+          local.content = srv.content
+          local.deleted = srv.deleted
+          local.createdAt = srv.createdAt
+          local.promptMessageId = srv.promptMessageId
+          local.isIntroduction = srv.isIntroduction
+        }
         if (srv.uploadedFileNames?.length && !local.uploadedFileNames?.length) {
           local.uploadedFileNames = srv.uploadedFileNames
         }
@@ -822,10 +838,11 @@ async function doLoadConversation() {
   }
 }
 
-function onMessageDeleted(result: { deletedIds: string[] }) {
-  const deleted = new Set(result.deletedIds)
-  messages.value = messages.value.filter(message => !message.id || !deleted.has(message.id))
-  for (const id of deleted) void clearStoredMessageTranslations(id)
+function onMessageStateChanged(result: { ids: string[]; deleted: boolean }) {
+  const ids = new Set(result.ids)
+  for (const message of messages.value) {
+    if (message.id && ids.has(message.id)) message.deleted = result.deleted
+  }
   window.dispatchEvent(new CustomEvent('conversation-updated'))
 }
 

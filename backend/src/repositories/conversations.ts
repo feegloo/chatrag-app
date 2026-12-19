@@ -1,4 +1,4 @@
-import { query } from '../db.js'
+import { query, withMessageTransaction } from '../db.js'
 import { generateShortId } from '../utils/id.js'
 import { emitConversationEvent } from '../events.js'
 import type {
@@ -58,7 +58,7 @@ export async function updateConversationDisplayName(id: string, displayName: str
   )
 }
 
-export async function getConversation(id: string, _role: ConversationRole = 'viewer') {
+export async function getConversation(id: string, _role: ConversationRole = 'viewer', includeDisabled = false) {
   const conversationResult = await query<ConversationRecord>(
     `SELECT id, salt, display_name, is_public, status, storage_namespace, vector_collection_name, indexing_mode, error_message, parent_message_id, parent_conversation_id, updated_at
      FROM conversations
@@ -86,13 +86,13 @@ export async function getConversation(id: string, _role: ConversationRole = 'vie
     ),
     query<ConversationMessageRecord>(
       `SELECT id, conversation_id, role, content, citations_json, user_id, created_at, deleted, prompt_message_id,
-         id = (SELECT id FROM conversation_messages
+         (prompt_message_id IS NULL AND id = (SELECT id FROM conversation_messages
                WHERE conversation_id = $1 AND role = 'assistant' AND is_internal = FALSE
-               ORDER BY created_at, id LIMIT 1) AS is_introduction
+               ORDER BY created_at, id LIMIT 1)) AS is_introduction
        FROM conversation_messages
-       WHERE conversation_id = $1 AND is_internal = FALSE AND deleted = FALSE
-       ORDER BY created_at ASC`,
-      [id],
+       WHERE conversation_id = $1 AND is_internal = FALSE AND ($2::boolean OR deleted = FALSE)
+       ORDER BY created_at ASC, id ASC`,
+      [id, includeDisabled],
     ),
     query<AccessRequestRecord>(
       `SELECT id, conversation_id, display_name, status, editor_token
@@ -126,8 +126,8 @@ export async function getConversation(id: string, _role: ConversationRole = 'vie
         ? query<ConversationMessageRecord>(
             `SELECT id, conversation_id, role, content, citations_json, user_id, created_at, deleted, prompt_message_id
              FROM conversation_messages
-             WHERE id = $1 AND deleted = FALSE`,
-            [conversation.parent_message_id],
+             WHERE id = $1 AND is_internal = FALSE AND ($2::boolean OR deleted = FALSE)`,
+            [conversation.parent_message_id, includeDisabled],
           )
         : Promise.resolve(null),
     ])
@@ -441,19 +441,81 @@ export async function editConversationMessage(
 
 /** Soft-delete a response and its explicitly linked prompt in one SQL statement. */
 export async function deleteConversationResponse(conversationId: string, messageId: string): Promise<string[]> {
+  return setConversationResponseDisabled(conversationId, messageId, true)
+}
+
+/** The stored deleted flag means excluded from model context, not hidden from the user. */
+export async function setConversationResponseDisabled(conversationId: string, messageId: string, disabled: boolean): Promise<string[]> {
   const result = await query<{ id: string }>(
     `WITH target AS (
        SELECT id, prompt_message_id FROM conversation_messages
        WHERE id = $1 AND conversation_id = $2 AND role = 'assistant' AND is_internal = FALSE
      )
-     UPDATE conversation_messages m SET deleted = TRUE
+     UPDATE conversation_messages m SET deleted = $3
      WHERE m.conversation_id = $2 AND m.is_internal = FALSE
        AND (m.id IN (SELECT id FROM target)
          OR (m.role = 'user' AND m.id IN (SELECT prompt_message_id FROM target)))
      RETURNING m.id`,
-    [messageId, conversationId],
+    [messageId, conversationId, disabled],
   )
   return result.rows.map(row => row.id)
+}
+
+/** Move only the selected turn into the gap around its adjacent assistant turn. */
+export async function moveConversationResponse(conversationId: string, messageId: string, direction: 'up' | 'down') {
+  return withMessageTransaction(async (client) => {
+    // Serialize reorders before reading their timestamp boundaries.
+    await client.query('SELECT id FROM conversations WHERE id = $1 FOR UPDATE', [conversationId])
+    const result = await client.query<ConversationMessageRecord & { timestamp_us: string }>(
+      `SELECT *, floor(extract(epoch FROM created_at) * 1000000)::bigint::text AS timestamp_us
+       FROM conversation_messages WHERE conversation_id = $1 AND is_internal = FALSE
+       ORDER BY created_at, id FOR UPDATE`, [conversationId])
+    const rows = result.rows
+    const assistants = rows.filter(row => row.role === 'assistant')
+    const index = assistants.findIndex(row => row.id === messageId)
+    const target = assistants[index]
+    if (!target) return null
+    const neighbourIndex = index + (direction === 'up' ? -1 : 1)
+    const neighbour = assistants[neighbourIndex]
+    const fixed = (row: ConversationMessageRecord, i: number) => (i === 0 && !row.prompt_message_id) || Boolean(row.citations_json?._uploadedFileNames)
+    if (fixed(target, index) || !neighbour || fixed(neighbour, neighbourIndex)) return []
+    const turn = (response: ConversationMessageRecord) => {
+      const prompt = rows.find(row => row.id === response.prompt_message_id && row.role === 'user')
+      return prompt ? [prompt, response] : [response]
+    }
+    const moving = turn(target)
+    const adjacent = turn(neighbour)
+    const movingIds = new Set(moving.map(row => row.id))
+    // Shared or malformed legacy prompt links must never move another turn's prompt.
+    if (adjacent.some(row => movingIds.has(row.id)) || assistants.some(row => row.id !== target.id && movingIds.has(row.prompt_message_id || ''))) return []
+    const remaining = rows.filter(row => !movingIds.has(row.id))
+    const adjacentIds = new Set(adjacent.map(row => row.id))
+    const positions = remaining.flatMap((row, i) => adjacentIds.has(row.id) ? [i] : [])
+    const insertion = direction === 'up' ? Math.min(...positions) : Math.max(...positions) + 1
+    let lower = insertion > 0 ? BigInt(remaining[insertion - 1].timestamp_us) : null
+    let upper = insertion < remaining.length ? BigInt(remaining[insertion].timestamp_us) : null
+    const span = BigInt(moving.length + 1)
+    if (lower === null) lower = upper! - span * 1000n
+    if (upper === null) upper = lower + span * 1000n
+    if (upper - lower < span) {
+      // Repeated midpoint moves can exhaust microsecond precision. Open a small
+      // gap while preserving every other row's relative order in this transaction.
+      let next = lower + span * 1000n
+      for (const row of remaining.slice(insertion)) {
+        const timestamp = BigInt(row.timestamp_us)
+        if (timestamp >= next) break
+        await client.query(`UPDATE conversation_messages SET created_at = TIMESTAMPTZ 'epoch' + $2::bigint * INTERVAL '1 microsecond' WHERE id = $1`, [row.id, next.toString()])
+        next += 1000n
+      }
+      upper = lower + span * 1000n
+    }
+    const step = (upper - lower) / span
+    for (const [i, row] of moving.entries()) {
+      const timestamp = lower + step * BigInt(i + 1)
+      await client.query(`UPDATE conversation_messages SET created_at = TIMESTAMPTZ 'epoch' + $2::bigint * INTERVAL '1 microsecond' WHERE id = $1`, [row.id, timestamp.toString()])
+    }
+    return moving.map(row => row.id)
+  })
 }
 
 export async function getMessageById(messageId: string) {

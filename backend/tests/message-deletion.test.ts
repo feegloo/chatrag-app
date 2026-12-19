@@ -6,9 +6,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { MESSAGE_SCHEMA_SQL } from '../src/message-schema.js'
 
 const state = vi.hoisted(() => ({ db: null as PGlite | null }))
-vi.mock('../src/db.js', () => ({ query: (sql: string, values: unknown[] = []) => state.db!.query(sql, values) }))
+vi.mock('../src/db.js', () => ({
+  query: (sql: string, values: unknown[] = []) => state.db!.query(sql, values),
+  withMessageTransaction: (work: (client: unknown) => Promise<unknown>) => state.db!.transaction(work),
+}))
 import { conversationsRouter } from '../src/routes/conversations.js'
-import { deleteConversationResponse, getConversation, getMessageById, insertConversationMessage } from '../src/repositories/conversations.js'
+import { deleteConversationResponse, getConversation, getMessageById, insertConversationMessage, moveConversationResponse } from '../src/repositories/conversations.js'
 import { buildChatHistory, getWelcomeMessages } from '../src/utils/chat-history.js'
 import { visibleConversationMessages } from '../src/utils/conversation-access.js'
 
@@ -78,7 +81,7 @@ describe('soft deletion of model responses', () => {
   })
   it('backfills legacy adjacent turns idempotently and does not expose a response after deleting the introduction', async () => {
     await state.db!.query("DELETE FROM conversation_messages WHERE id='concurrent123456'")
-    await state.db!.query('UPDATE conversation_messages SET prompt_message_id=NULL WHERE id=$1', [answer])
+    await state.db!.query('UPDATE conversation_messages SET prompt_message_id=NULL, prompt_link_resolved=FALSE WHERE id=$1', [answer])
     await state.db!.exec(MESSAGE_SCHEMA_SQL)
     await state.db!.exec(MESSAGE_SCHEMA_SQL)
     expect((await getMessageById(answer)).prompt_message_id).toBe(prompt)
@@ -88,7 +91,7 @@ describe('soft deletion of model responses', () => {
     expect(await deleteConversationResponse(cid, answer)).toContain(prompt)
   })
   it('does not guess a legacy prompt when concurrent questions make the relation ambiguous', async () => {
-    await state.db!.query('UPDATE conversation_messages SET prompt_message_id=NULL WHERE id=$1', [answer])
+    await state.db!.query('UPDATE conversation_messages SET prompt_message_id=NULL, prompt_link_resolved=FALSE WHERE id=$1', [answer])
     await state.db!.exec(MESSAGE_SCHEMA_SQL)
     expect((await getMessageById(answer)).prompt_message_id).toBeNull()
     await deleteConversationResponse(cid, 'welcome123456789')
@@ -103,5 +106,90 @@ describe('soft deletion of model responses', () => {
     expect((await getMessageById(id)).prompt_message_id).toBe(prompt)
     expect(await deleteConversationResponse(cid, id)).toContain(prompt)
     expect((await getMessageById('concurrent123456')).deleted).toBe(false)
+  })
+  it('displays disabled pairs to authorized users, excludes them from model input and enables them immediately', async () => {
+    const disabled = await request(app).post(url() + '/state').set('x-conversation-token', 'owner-secret').send({ disabled: true })
+    expect(disabled.status).toBe(200)
+    expect(disabled.body).toEqual({ ids: expect.arrayContaining([answer, prompt]), deleted: true })
+    const displayed = await request(app).get(`/conversations/${cid}`).set('x-conversation-token', 'owner-secret')
+    expect(displayed.status).toBe(200)
+    expect(displayed.body.messages.filter((m: { deleted: boolean }) => m.deleted).map((m: { id: string }) => m.id).sort()).toEqual([answer, prompt].sort())
+    const all = await getConversation(cid, 'owner', true)
+    expect(buildChatHistory(all.messages).map(m => m.content)).toEqual(['Different concurrent prompt'])
+    expect((await getConversation(cid)).messages.some(m => m.id === answer)).toBe(false)
+    expect((await getMessageById(answer)).content).toBe('Response')
+    const enabled = await request(app).post(url() + '/state').set('x-conversation-token', 'owner-secret').send({ disabled: false })
+    expect(enabled.status).toBe(200)
+    expect(enabled.body.deleted).toBe(false)
+    expect((await getMessageById(prompt)).deleted).toBe(false)
+    expect(buildChatHistory((await getConversation(cid)).messages).map(m => m.content)).toContain('Response')
+  })
+  it('validates state and movement requests and their credentials', async () => {
+    for (const action of ['state', 'move']) {
+      expect((await request(app).post(url() + '/' + action).send({ disabled: true, direction: 'up' })).status).toBe(403)
+      expect((await request(app).post(url() + '/' + action).set('x-conversation-token', 'owner-secret').send({})).status).toBe(400)
+      expect((await request(app).post(url(prompt) + '/' + action).set('x-conversation-token', 'owner-secret').send({ disabled: true, direction: 'up' })).status).toBe(404)
+    }
+  })
+  it('moves a disabled response and its exact prompt between neighbours, up and down, without changing other dates', async () => {
+    await state.db!.exec(`
+      INSERT INTO conversation_messages (id, conversation_id, role, content, created_at, prompt_message_id) VALUES
+      ('prompt2222222222', '${cid}', 'user', 'Second prompt', '2026-01-05', NULL),
+      ('answer2222222222', '${cid}', 'assistant', 'Second answer', '2026-01-06', 'prompt2222222222'),
+      ('prompt3333333333', '${cid}', 'user', 'Third prompt', '2026-01-07', NULL),
+      ('answer3333333333', '${cid}', 'assistant', 'Third answer', '2026-01-08', 'prompt3333333333');`)
+    await deleteConversationResponse(cid, 'answer2222222222')
+    const moved = await request(app).post(url('answer2222222222') + '/move').set('x-conversation-token', 'editor-secret').send({ direction: 'up' })
+    expect(moved.status).toBe(200)
+    expect(moved.body.ids).toEqual(['prompt2222222222', 'answer2222222222'])
+    const afterUp = (await getConversation(cid, 'owner', true)).messages
+    expect(afterUp.map(m => m.id)).toEqual(['welcome123456789', 'prompt2222222222', 'answer2222222222', prompt, 'concurrent123456', answer, 'prompt3333333333', 'answer3333333333'])
+    const times = Object.fromEntries(afterUp.map(m => [m.id, new Date(m.created_at!).getTime()]))
+    expect(times.prompt2222222222).toBeGreaterThan(times.welcome123456789)
+    expect(times.answer2222222222).toBeLessThan(times[prompt])
+    expect(times[prompt]).toBe(Date.parse('2026-01-02'))
+    expect(times[answer]).toBe(Date.parse('2026-01-04'))
+    expect(afterUp.find(m => m.id === 'answer2222222222')!.deleted).toBe(true)
+    expect(buildChatHistory(afterUp).map(m => m.content)).not.toContain('Second answer')
+    await moveConversationResponse(cid, 'answer2222222222', 'down')
+    const afterDown = (await getConversation(cid, 'owner', true)).messages
+    expect(afterDown.map(m => m.id)).toEqual(['welcome123456789', prompt, 'concurrent123456', answer, 'prompt2222222222', 'answer2222222222', 'prompt3333333333', 'answer3333333333'])
+    expect(buildChatHistory(afterDown).map(m => m.content)).toEqual(['Prompt', 'Different concurrent prompt', 'Response', 'Third prompt', 'Third answer'])
+    await moveConversationResponse(cid, 'answer2222222222', 'down')
+    expect((await getConversation(cid, 'owner', true)).messages.slice(-2).map(m => m.id)).toEqual(['prompt2222222222', 'answer2222222222'])
+    expect(await moveConversationResponse(cid, 'answer2222222222', 'down')).toEqual([])
+    expect(await moveConversationResponse(cid, 'welcome123456789', 'down')).toEqual([])
+  })
+  it('preserves strict order when timestamps are equal or the midpoint gap is exhausted', async () => {
+    await state.db!.exec(`DELETE FROM conversation_messages WHERE id='concurrent123456';
+      INSERT INTO conversation_messages (id, conversation_id, role, content, created_at, prompt_message_id) VALUES
+      ('prompt2222222222', '${cid}', 'user', 'Second prompt', '2026-01-01 00:00:00.000001+00', NULL),
+      ('answer2222222222', '${cid}', 'assistant', 'Second answer', '2026-01-01 00:00:00.000002+00', 'prompt2222222222');`)
+    await moveConversationResponse(cid, answer, 'up')
+    const ordered = await state.db!.query<{ id: string }>('SELECT id FROM conversation_messages WHERE conversation_id=$1 ORDER BY created_at,id', [cid])
+    expect(ordered.rows.map(m => m.id)).toEqual(['welcome123456789', prompt, answer, 'prompt2222222222', 'answer2222222222'])
+    const unique = await state.db!.query<{ count: number }>('SELECT count(DISTINCT created_at)::int AS count FROM conversation_messages WHERE conversation_id=$1', [cid])
+    expect(unique.rows[0].count).toBe(5)
+    await moveConversationResponse(cid, answer, 'down')
+    expect((await getConversation(cid, 'owner', true)).messages.slice(-2).map(m => m.id)).toEqual([prompt, answer])
+  })
+  it('can move the first real pair in conversations without an introduction', async () => {
+    await state.db!.exec(`DELETE FROM conversation_messages WHERE id IN ('welcome123456789','concurrent123456');
+      INSERT INTO conversation_messages (id, conversation_id, role, content, created_at, prompt_message_id) VALUES
+      ('prompt2222222222', '${cid}', 'user', 'Second prompt', '2026-01-05', NULL),
+      ('answer2222222222', '${cid}', 'assistant', 'Second answer', '2026-01-06', 'prompt2222222222');`)
+    expect(await moveConversationResponse(cid, answer, 'down')).toEqual([prompt, answer])
+    expect((await getConversation(cid, 'owner', true)).messages.map(m => m.id)).toEqual(['prompt2222222222', 'answer2222222222', prompt, answer])
+    expect(await moveConversationResponse(cid, answer, 'up')).toEqual([prompt, answer])
+    expect((await getConversation(cid, 'owner', true)).messages.map(m => m.id)).toEqual([prompt, answer, 'prompt2222222222', 'answer2222222222'])
+  })
+  it('does not reinterpret legacy prompt links after chronology changes and another startup', async () => {
+    await state.db!.exec(`INSERT INTO conversation_messages (id, conversation_id, role, content, created_at)
+      VALUES ('standalone123456', '${cid}', 'assistant', 'Legacy unlinked answer', '2026-01-05');`)
+    await moveConversationResponse(cid, answer, 'down')
+    expect((await getConversation(cid, 'owner', true)).messages.map(m => m.id)).toEqual(['welcome123456789', 'concurrent123456', 'standalone123456', prompt, answer])
+    await state.db!.exec(MESSAGE_SCHEMA_SQL)
+    expect((await getMessageById('standalone123456')).prompt_message_id).toBeNull()
+    expect((await getMessageById(answer)).prompt_message_id).toBe(prompt)
   })
 })

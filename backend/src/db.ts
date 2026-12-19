@@ -1,4 +1,4 @@
-import { Pool, QueryResultRow } from 'pg'
+import { Pool, QueryResultRow, type PoolClient } from 'pg'
 import { MESSAGE_SCHEMA_SQL } from './message-schema.js'
 import { config } from './config.js'
 
@@ -17,6 +17,23 @@ pool.on('error', (err) => {
 export async function query<T extends QueryResultRow = QueryResultRow>(sql: string, params: unknown[] = []) {
   if (sql.includes('conversation_messages')) await ensureMessageSchema()
   return pool.query<T>(sql, params)
+}
+
+/** Lock and update a message pair on the same connection. */
+export async function withMessageTransaction<T>(work: (client: Pick<PoolClient, 'query'>) => Promise<T>): Promise<T> {
+  await ensureMessageSchema()
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const result = await work(client)
+    await client.query('COMMIT')
+    return result
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
 }
 
 let messageSchema: Promise<unknown> | undefined

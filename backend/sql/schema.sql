@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
   conversation_id  TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
   deleted          BOOLEAN NOT NULL DEFAULT FALSE,
   prompt_message_id TEXT,
+  prompt_link_resolved BOOLEAN NOT NULL DEFAULT TRUE,
   role             TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
   content          TEXT NOT NULL,
   citations_json   JSONB,

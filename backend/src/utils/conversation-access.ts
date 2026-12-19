@@ -9,7 +9,6 @@ export function visibleConversationMessages(
   messages: ConversationMessageRecord[],
   role: ConversationRole,
 ): ConversationMessageRecord[] {
-  messages = messages.filter(message => !message.deleted)
   if (role === 'owner' || role === 'editor' || (role === 'participant' && conversation.is_public === true)) return messages
   // Visitors without a valid credential receive only the document introduction, never chat history.
   const welcome = messages.find(message => message.role === 'assistant' && (message.is_introduction ?? !message.prompt_message_id) &&

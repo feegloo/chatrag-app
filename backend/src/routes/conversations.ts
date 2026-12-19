@@ -21,6 +21,8 @@ import {
   getMessageById,
   editConversationMessage,
   deleteConversationResponse,
+  setConversationResponseDisabled,
+  moveConversationResponse,
   updateFileMetadata,
   resolveUserByFingerprint,
   getThreadsForMessage,
@@ -363,7 +365,7 @@ conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
   const conversationId = ctx.params.conversationId
   const token = getConversationToken(ctx)
   const role = await resolveConversationRole(conversationId, token, ctx.get('x-conversation-share-token'))
-  const data = await getConversation(conversationId, role)
+  const data = await getConversation(conversationId, role, true)
 
   if (!data.conversation) {
     ctx.status = 404
@@ -442,6 +444,10 @@ conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
         content: message.content,
         citations,
         userId: message.user_id,
+        deleted: message.deleted,
+        promptMessageId: message.prompt_message_id,
+        createdAt: message.created_at,
+        isIntroduction: message.is_introduction,
         ...(uploadedFileNames ? { uploadedFileNames } : {}),
         ...(threadReplyCount > 0 ? { threadReplyCount } : {}),
         ...(isParentMessage ? { isParentMessage: true } : {}),
@@ -927,6 +933,59 @@ conversationsRouter.delete('/conversations/:conversationId/messages/:messageId',
   ctx.set('Cache-Control', 'private, no-store')
   ctx.body = { deletedIds }
 })
+
+const messageStateSchema = z.object({ disabled: z.boolean() })
+const messageMoveSchema = z.object({ direction: z.enum(['up', 'down']) })
+
+for (const action of ['state', 'move'] as const) {
+  conversationsRouter.post(`/conversations/:conversationId/messages/:messageId/${action}`, async (ctx) => {
+    const { conversationId, messageId } = ctx.params
+    const role = await resolveConversationRole(conversationId, getConversationToken(ctx), ctx.get('x-conversation-share-token'))
+    if (role !== 'owner' && role !== 'editor' && role !== 'participant') {
+      ctx.status = 403
+      ctx.body = { error: 'A valid conversation edit credential is required' }
+      return
+    }
+    if (!SHORT_ID_RE.test(messageId)) {
+      ctx.status = 400
+      ctx.body = { error: 'Invalid message ID' }
+      return
+    }
+    if (action === 'state') {
+      const parsed = messageStateSchema.safeParse(ctx.request.body)
+      if (!parsed.success) {
+        ctx.status = 400
+        ctx.body = { error: 'Invalid message state' }
+        return
+      }
+      const ids = await setConversationResponseDisabled(conversationId, messageId, parsed.data.disabled)
+      if (!ids.length) {
+        ctx.status = 404
+        ctx.body = { error: 'Response not found in this conversation' }
+        return
+      }
+      const state = { ids, deleted: parsed.data.disabled }
+      ctx.body = state
+      emitConversationEvent(conversationId, { event: 'message_state_changed', data: state })
+    } else {
+      const parsed = messageMoveSchema.safeParse(ctx.request.body)
+      if (!parsed.success) {
+        ctx.status = 400
+        ctx.body = { error: 'Invalid move direction' }
+        return
+      }
+      const ids = await moveConversationResponse(conversationId, messageId, parsed.data.direction)
+      if (ids === null) {
+        ctx.status = 404
+        ctx.body = { error: 'Response not found in this conversation' }
+        return
+      }
+      ctx.body = { ids }
+      if (ids.length) emitConversationEvent(conversationId, { event: 'message_moved', data: { ids } })
+    }
+    ctx.set('Cache-Control', 'private, no-store')
+  })
+}
 
 const batchSchema = z.object({
   conversationIds: z.array(z.string().regex(/^[0-9A-Za-z-]{16,36}$/)),

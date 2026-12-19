@@ -1,7 +1,7 @@
 <template>
   <div
     class="message-row"
-    :class="[msg.role, { 'search-hit': searchHighlighted }]"
+    :class="[msg.role, { 'search-hit': searchHighlighted, 'is-disabled': msg.deleted }]"
     :data-message-id="msg.id || ''"
   >
     <div class="message" :class="[msg.role, { 'welcome-message': isWelcome, 'is-editing': editing }]">
@@ -106,12 +106,23 @@
             @change="onUploadFilesChange"
           />
         </template>
-        <AppButton v-if="deletable && !editing" class="msg-action-btn message-delete-button" title="Delete" @click="confirmDelete = true; deleteError = ''">
-          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" /></svg>
-          Delete
+        <AppButton v-if="manageable && !editing" class="msg-action-btn message-state-button" :title="msg.deleted ? 'Enable' : 'Disable'" :aria-label="msg.deleted ? 'Enable' : 'Disable'" :aria-pressed="Boolean(msg.deleted)" :disabled="changingState || moving" @click="toggleDisabled">
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <template v-if="msg.deleted"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></template>
+            <template v-else><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A12 12 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3 3.8M6.3 6.3A20 20 0 0 0 2 12s3.5 7 10 7a12 12 0 0 0 5.7-1.7" /></template>
+          </svg>
+          {{ msg.deleted ? 'Enable' : 'Disable' }}
         </AppButton>
+        <template v-if="manageable && !editing && !isFixedMessage">
+          <AppButton class="msg-action-btn message-move-up" title="Move up" aria-label="Move up" :disabled="!canMove('up') || moving || changingState" @click="moveMessage('up')">
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
+          </AppButton>
+          <AppButton class="msg-action-btn message-move-down" title="Move down" aria-label="Move down" :disabled="!canMove('down') || moving || changingState" @click="moveMessage('down')">
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14m-6-6 6 6 6-6" /></svg>
+          </AppButton>
+        </template>
         <AppButton
-          v-if="(editable || editing) && !confirmDelete"
+          v-if="editable || editing"
           class="msg-action-btn message-edit-button"
           :disabled="saving || (editing && (!draft.trim() || draft === originalContent))"
           :title="editing ? editLabels.save : editLabels.edit"
@@ -125,12 +136,7 @@
         </AppButton>
       </div>
 
-      <div v-if="confirmDelete" class="message-delete-confirm" role="alertdialog" aria-modal="false" aria-label="Delete message?" @keydown.esc="!deleting && (confirmDelete = false)">
-        <p>{{ homeLang === 'pl' ? 'Usunąć odpowiedź i powiązany prompt z konwersacji? Link do odpowiedzi pozostanie dostępny.' : 'Delete this response and its linked prompt from the conversation? The response link will remain available.' }}</p>
-        <AppButton class="message-delete-confirm-button" :disabled="deleting" @click="deleteMessage">{{ deleting ? 'Deleting…' : 'Delete' }}</AppButton>
-        <AppButton :disabled="deleting" @click="confirmDelete = false; deleteError = ''">{{ homeLang === 'pl' ? 'Anuluj' : 'Cancel' }}</AppButton>
-        <p v-if="deleteError" role="alert">{{ deleteError }}</p>
-      </div>
+      <p v-if="actionError" class="message-action-error" role="alert">{{ actionError }}</p>
       <div v-if="editing" class="message-editor">
         <textarea
           ref="editorInput"
@@ -412,7 +418,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ChatMessage, ConversationStatus } from '../api'
-import { deleteConversationResponse, editConversationMessage, getStorageUrl } from '../api'
+import { setConversationResponseDisabled, moveConversationResponse, editConversationMessage, getStorageUrl } from '../api'
 import { getUserId } from '../utils/fingerprint'
 import { appReady } from '../composables/appReady'
 import { homeLang } from '../i18n/homeLocale'
@@ -479,26 +485,50 @@ const emit = defineEmits<{
   'show-wiki': []
   'show-c4': []
   'toggle-visibility': []
-  'message-deleted': [result: { deletedIds: string[] }]
+  'message-state-changed': [result: { ids: string[]; deleted: boolean }]
+  'message-moved': []
   'message-edited': [message: { id: string; content: string }]
 }>()
 
-const deleting = ref(false)
-const deleteError = ref('')
-const confirmDelete = ref(false)
-const deletable = computed(() => editable.value && props.msg.role === 'assistant' && !deleting.value)
-async function deleteMessage() {
-  if (!deletable.value) return
-  deleting.value = true
-  deleteError.value = ''
+const changingState = ref(false)
+const moving = ref(false)
+const actionError = ref('')
+const manageable = computed(() => Boolean(props.canEdit && props.msg.role === 'assistant' && props.msg.id && !props.msg.isParentMessage &&
+  !props.asking && !props.msg.generatingImage && !props.isTranslating))
+const isFixedMessage = computed(() => props.msg.isIntroduction || props.isWelcome || props.isFirstMessage || Boolean(props.msg.uploadedFileNames?.length))
+function canMove(direction: 'up' | 'down') {
+  if (!manageable.value || isFixedMessage.value) return false
+  const assistants = (props.allMessages || []).filter(message => message.role === 'assistant' && !message.isParentMessage && message.id)
+  const index = assistants.findIndex(message => message.id === props.msg.id)
+  const neighbourIndex = index + (direction === 'up' ? -1 : 1)
+  const neighbour = assistants[neighbourIndex]
+  return index >= 0 && Boolean(neighbour && !neighbour.isIntroduction && !neighbour.uploadedFileNames?.length &&
+    !(neighbourIndex === 0 && !neighbour.promptMessageId))
+}
+async function toggleDisabled() {
+  if (!manageable.value || changingState.value || moving.value) return
+  changingState.value = true
+  actionError.value = ''
   try {
-    const result = await deleteConversationResponse(props.conversationId, props.msg.id!)
-    confirmDelete.value = false
-    emit('message-deleted', result)
+    const result = await setConversationResponseDisabled(props.conversationId, props.msg.id!, !props.msg.deleted)
+    emit('message-state-changed', result)
   } catch {
-    deleteError.value = homeLang.value === 'pl' ? 'Nie udało się usunąć wiadomości. Spróbuj ponownie.' : 'Could not delete the message. Please try again.'
+    actionError.value = homeLang.value === 'pl' ? 'Nie udało się zmienić stanu wiadomości. Spróbuj ponownie.' : 'Could not change the message state. Please try again.'
   } finally {
-    deleting.value = false
+    changingState.value = false
+  }
+}
+async function moveMessage(direction: 'up' | 'down') {
+  if (!canMove(direction) || moving.value || changingState.value) return
+  moving.value = true
+  actionError.value = ''
+  try {
+    await moveConversationResponse(props.conversationId, props.msg.id!, direction)
+    emit('message-moved')
+  } catch {
+    actionError.value = homeLang.value === 'pl' ? 'Nie udało się przesunąć wiadomości. Spróbuj ponownie.' : 'Could not move the message. Please try again.'
+  } finally {
+    moving.value = false
   }
 }
 const editing = ref(false)
@@ -507,8 +537,7 @@ const draft = ref('')
 const originalContent = ref('')
 const editError = ref('')
 const editorInput = ref<HTMLTextAreaElement | null>(null)
-const editable = computed(() => Boolean(props.canEdit && props.msg.id && !props.msg.isParentMessage &&
-  !props.asking && !props.msg.generatingImage && !props.isTranslating))
+const editable = computed(() => manageable.value && !props.msg.deleted && !changingState.value && !moving.value)
 const editLabels = computed(() => homeLang.value === 'pl'
   ? { edit: 'Edytuj', save: 'Zapisz', saving: 'Zapisywanie…', cancel: 'Anuluj',
       error: 'Nie udało się zapisać. Spróbuj ponownie.', denied: 'Nie masz uprawnień do edycji.',
@@ -1123,9 +1152,9 @@ function navigateFilePreview(delta: number) {
 </script>
 
 <style scoped>
-.message-delete-confirm { padding: 12px; margin: 8px 0; border: 1px solid #ef444466; border-radius: 8px; }
-.message-delete-confirm p { margin: 0 0 10px; }
-.message-delete-button, .message-delete-confirm-button { color: #fca5a5; }
+.message-row.is-disabled .message { opacity: 0.55; filter: grayscale(1); }
+.message-row.is-disabled .msg-actions { opacity: 1; }
+.message-action-error { color: #fbbf24; }
 
 /* The message is a flex item whose normal width is determined by its content.
    A textarea alone has a small intrinsic width, so expand its bubble explicitly. */
