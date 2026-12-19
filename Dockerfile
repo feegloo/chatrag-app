@@ -4,12 +4,12 @@ WORKDIR /app/backend
 COPY backend/package.json backend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY backend/ ./
-RUN npm run build && npm prune --omit=dev --no-audit --no-fund && npm cache clean --force
+RUN npm run build && npm prune --omit=dev --omit=optional --no-audit --no-fund && npm cache clean --force
 
 FROM backend-build AS lifecycle-dependencies
 # Keep only the dependency closure imported by lifecycle-controller/lifecycle/db.
 RUN node -e "const fs=require('node:fs');const p=require('./package.json');const names=['koa','@koa/cors','@google-cloud/storage','pg','dotenv'];p.dependencies=Object.fromEntries(names.map(n=>[n,p.dependencies[n]]));delete p.devDependencies;fs.writeFileSync('package.json',JSON.stringify(p))" \
-    && npm prune --omit=dev --ignore-scripts --no-audit --no-fund
+    && npm prune --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
 
 FROM node:22-slim AS lifecycle
 WORKDIR /app/backend

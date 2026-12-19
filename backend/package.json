@@ -20,6 +20,7 @@
     "@koa/cors": "^5.0.0",
     "@koa/multer": "^4.0.0",
     "@koa/router": "^15.7.2",
+    "@opentelemetry/instrumentation": "^0.215.0",
     "@sentry/node": "^10.49.0",
     "dotenv": "^16.4.7",
     "google-auth-library": "^9.15.1",

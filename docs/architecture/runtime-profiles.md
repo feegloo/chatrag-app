@@ -39,7 +39,7 @@ Cleanup also waits while another image build/deploy is queued or running. Supers
 | Dependency | Production decision |
 | --- | --- |
 | Google Translation SDK (Node) | Replaced with the same v2 REST endpoints and Google ADC authentication; unused v3/gRPC client removed. |
-| Node OTLP exporter/collector SDKs | Local development dependencies, dynamically loaded only when enabled; Sentry remains in the API. |
+| Node standalone OTLP collector SDKs | Local development dependencies, dynamically loaded only when enabled. Optional collector peers are omitted from production; Sentry's actual runtime instrumentation remains an explicit dependency. |
 | koa-static and uuid | Removed: koa-static was unused; UUIDv4 uses Node's built-in `crypto.randomUUID`. |
 | Sentry, Koa, PostgreSQL and GCS clients | Retained for error reporting, API routing, vectors/history and stored assets. |
 | pandas (Python) | Removed; XLSX uses streaming openpyxl, legacy XLS uses xlrd. |
