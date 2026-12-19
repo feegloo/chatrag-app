@@ -38,6 +38,15 @@ while time.monotonic() < deadline:
 else:
     raise RuntimeError('Backend did not become ready after the normal wake request')
 
+# Exercise the deployed read path so its lazy message migration has completed
+# before checking the actual SQL schema through the existing runtime identity.
+with urllib.request.urlopen('https://chatrag.app/api/conversations/7oGhclnz27qE0gwf', timeout=60) as response:
+    conversation = json.load(response)
+    assert response.status == 200
+    assert conversation.get('messages')
+    assert all(isinstance(message.get('disabled'), bool) and 'deleted' not in message for message in conversation['messages'])
+print('MESSAGE_STATE_API_VERIFIED=disabled', flush=True)
+
 service = gc('run','services','describe','chatrag')
 active = next(t['revisionName'] for t in service['status']['traffic'] if t.get('percent') == 100)
 revision = gc('run','revisions','describe',active)

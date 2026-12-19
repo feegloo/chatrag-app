@@ -17,6 +17,12 @@ with psycopg2.connect(os.environ['DATABASE_URL'], connect_timeout=15) as conn:
     conn.set_session(readonly=True)
     with conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '30s'")
+        cur.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='conversation_messages' AND column_name IN ('disabled','deleted')")
+        state_columns = [row[0] for row in cur.fetchall()]
+        assert state_columns == ['disabled'], state_columns
+        cur.execute('SELECT count(*), count(*) FILTER (WHERE disabled) FROM conversation_messages')
+        total_messages, disabled_messages = cur.fetchone()
+        result['message_state_schema'] = {'column': 'disabled', 'total_messages': total_messages, 'disabled_messages': disabled_messages}
         if cid == '7oGhclnz27qE0gwf':
             cur.execute("SELECT count(*),count(DISTINCT collection_name),count(*) FILTER (WHERE vector_dims(embedding)>0) FROM rag_vectors")
             total, collections, valid = cur.fetchone()

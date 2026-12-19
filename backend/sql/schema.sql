@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS uploaded_files (
 CREATE TABLE IF NOT EXISTS conversation_messages (
   id               TEXT PRIMARY KEY,
   conversation_id  TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-  deleted          BOOLEAN NOT NULL DEFAULT FALSE,
+  disabled          BOOLEAN NOT NULL DEFAULT FALSE,
   prompt_message_id TEXT,
   prompt_link_resolved BOOLEAN NOT NULL DEFAULT TRUE,
   role             TEXT NOT NULL CHECK (role IN ('user', 'assistant')),

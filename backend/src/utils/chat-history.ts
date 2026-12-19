@@ -10,7 +10,7 @@ export function buildChatHistory(
 ): { role: string; content: string; timestamp?: string }[] {
   return messages
     .filter((msg) => {
-      if (msg.deleted) return false
+      if (msg.disabled) return false
       // Skip welcome/upload messages (assistant messages with _uploadedFileNames)
       if (msg.role === 'assistant' && msg.citations_json?._uploadedFileNames) return false
       return true
@@ -37,6 +37,6 @@ export function buildChatHistory(
  */
 export function getWelcomeMessages(messages: ConversationMessageRecord[]): string[] {
   return messages
-    .filter((msg) => !msg.deleted && msg.role === 'assistant' && msg.citations_json?._uploadedFileNames)
+    .filter((msg) => !msg.disabled && msg.role === 'assistant' && msg.citations_json?._uploadedFileNames)
     .map((msg) => msg.content)
 }

@@ -3,7 +3,7 @@ import Router from '@koa/router'
 import multer from '@koa/multer'
 import path from 'node:path'
 import { z } from 'zod'
-import { v4 as uuidv4 } from 'uuid'
+import { randomUUID as uuidv4 } from 'node:crypto'
 import {
   getConversation,
   setConversationVisibility,
@@ -20,7 +20,6 @@ import {
   insertConversationMessage,
   getMessageById,
   editConversationMessage,
-  deleteConversationResponse,
   setConversationResponseDisabled,
   moveConversationResponse,
   updateFileMetadata,
@@ -444,7 +443,7 @@ conversationsRouter.get('/conversations/:conversationId', async (ctx) => {
         content: message.content,
         citations,
         userId: message.user_id,
-        deleted: message.deleted,
+        disabled: message.disabled,
         promptMessageId: message.prompt_message_id,
         createdAt: message.created_at,
         isIntroduction: message.is_introduction,
@@ -910,30 +909,6 @@ conversationsRouter.patch('/conversations/:conversationId/messages/:messageId', 
   ctx.body = { id: messageId, content }
 })
 
-conversationsRouter.delete('/conversations/:conversationId/messages/:messageId', async (ctx) => {
-  const { conversationId, messageId } = ctx.params
-  const role = await resolveConversationRole(conversationId, getConversationToken(ctx), ctx.get('x-conversation-share-token'))
-  if (role !== 'owner' && role !== 'editor' && role !== 'participant') {
-    ctx.status = 403
-    ctx.body = { error: 'A valid conversation edit credential is required' }
-    return
-  }
-  if (!SHORT_ID_RE.test(messageId)) {
-    ctx.status = 400
-    ctx.body = { error: 'Invalid message ID' }
-    return
-  }
-  const deletedIds = await deleteConversationResponse(conversationId, messageId)
-  if (!deletedIds.length) {
-    ctx.status = 404
-    ctx.body = { error: 'Response not found in this conversation' }
-    return
-  }
-  emitConversationEvent(conversationId, { event: 'message_deleted', data: { deletedIds } })
-  ctx.set('Cache-Control', 'private, no-store')
-  ctx.body = { deletedIds }
-})
-
 const messageStateSchema = z.object({ disabled: z.boolean() })
 const messageMoveSchema = z.object({ direction: z.enum(['up', 'down']) })
 
@@ -964,7 +939,7 @@ for (const action of ['state', 'move'] as const) {
         ctx.body = { error: 'Response not found in this conversation' }
         return
       }
-      const state = { ids, deleted: parsed.data.disabled }
+      const state = { ids, disabled: parsed.data.disabled }
       ctx.body = state
       emitConversationEvent(conversationId, { event: 'message_state_changed', data: state })
     } else {

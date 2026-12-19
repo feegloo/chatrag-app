@@ -33,7 +33,7 @@ describe('ChatMessage', () => {
   it('toggles Disable and Enable immediately, retains the content and uses matching eye icons', async () => {
     const msg = { id: 'answer1234567890', role: 'assistant' as const, content: 'Always visible' }
     const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, msg } })
-    const result = { ids: ['answer1234567890', 'prompt1234567890'], deleted: true }
+    const result = { ids: ['answer1234567890', 'prompt1234567890'], disabled: true }
     vi.mocked(setConversationResponseDisabled).mockResolvedValueOnce(result)
     const crossedEye = wrapper.get('.message-state-button svg').html()
     await wrapper.get('.message-state-button').trigger('click')
@@ -41,12 +41,12 @@ describe('ChatMessage', () => {
     expect(setConversationResponseDisabled).toHaveBeenLastCalledWith('abc123', msg.id, true)
     expect(wrapper.emitted('message-state-changed')?.[0]).toEqual([result])
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
-    await wrapper.setProps({ msg: { ...msg, deleted: true } })
+    await wrapper.setProps({ msg: { ...msg, disabled: true } })
     expect(wrapper.get('.message-row').classes()).toContain('is-disabled')
     expect(wrapper.text()).toContain(msg.content)
     expect(wrapper.get('.message-state-button').text()).toBe('Enable')
     expect(wrapper.get('.message-state-button svg').html()).not.toBe(crossedEye)
-    vi.mocked(setConversationResponseDisabled).mockResolvedValueOnce({ ...result, deleted: false })
+    vi.mocked(setConversationResponseDisabled).mockResolvedValueOnce({ ...result, disabled: false })
     await wrapper.get('.message-state-button').trigger('click')
     await flushPromises()
     expect(setConversationResponseDisabled).toHaveBeenLastCalledWith('abc123', msg.id, false)
@@ -66,7 +66,7 @@ describe('ChatMessage', () => {
     wrapper.unmount()
   })
 
-  it('never offers response deletion for user messages, inherited messages or read-only views', () => {
+  it('never offers response state changes for user messages, inherited messages or read-only views', () => {
     for (const extra of [{ canEdit: false }, { msg: { id: 'prompt1234567890', role: 'user' as const, content: 'Prompt' } }, { msg: { id: 'answer1234567890', role: 'assistant' as const, content: 'Inherited', isParentMessage: true } }, { asking: true }]) {
       const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, msg: { id: 'answer1234567890', role: 'assistant', content: 'Answer' }, ...extra } })
       expect(wrapper.find('.message-state-button').exists()).toBe(false)
@@ -75,7 +75,7 @@ describe('ChatMessage', () => {
   })
 
   it('hides Edit on You messages and greys out disabled prompts', () => {
-    const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, msg: { id: 'prompt1234567890', role: 'user', content: 'Prompt', deleted: true } } })
+    const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, msg: { id: 'prompt1234567890', role: 'user', content: 'Prompt', disabled: true } } })
     expect(wrapper.find('.message-edit-button').exists()).toBe(false)
     expect(wrapper.get('.message-row').classes()).toContain('is-disabled')
     expect(wrapper.text()).toContain('Prompt')
@@ -86,7 +86,7 @@ describe('ChatMessage', () => {
     const allMessages = [
       { id: 'welcome123456789', role: 'assistant' as const, content: 'Intro', isIntroduction: true },
       { id: 'answer1111111111', role: 'assistant' as const, content: 'One' },
-      { id: 'answer2222222222', role: 'assistant' as const, content: 'Two', deleted: true },
+      { id: 'answer2222222222', role: 'assistant' as const, content: 'Two', disabled: true },
     ]
     const wrapper = mount(ChatMessage, { props: { ...baseProps(), canEdit: true, allMessages, msg: allMessages[2] } })
     expect(wrapper.get('.message-move-up svg').exists()).toBe(true)

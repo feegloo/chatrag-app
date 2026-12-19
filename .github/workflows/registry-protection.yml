@@ -10,6 +10,7 @@ on:
     types: [completed]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: chatrag-registry-protection
   cancel-in-progress: false
@@ -20,6 +21,7 @@ jobs:
     timeout-minutes: 20
     env:
       PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:

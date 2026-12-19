@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import urllib.request
 
 PACKAGES = {'chatrag-api', 'chatrag-indexer', 'chatrag-lifecycle'}
 
@@ -40,6 +41,25 @@ def main():
     project = os.environ['PROJECT_ID']
     root = 'europe-west1-docker.pkg.dev/' + project + '/chatrag'
     legacy = [('us', 'gcr.io'), ('europe-west1', 'cloud-run-source-deploy')]
+
+    # A previous deploy can finish while the next build is already uploading.
+    # Reconcile after the last deployment, never delete an in-flight candidate.
+    github_repository = os.getenv('GITHUB_REPOSITORY')
+    if github_repository and (args.apply or args.protect_only):
+        active = []
+        for status in ('in_progress', 'queued', 'waiting'):
+            request = urllib.request.Request(
+                f'https://api.github.com/repos/{github_repository}/actions/runs?status={status}&per_page=100',
+                headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'},
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                runs = json.load(response)['workflow_runs']
+            active.extend(run['id'] for run in runs if run['name'] in {
+                'Build and verify lean API and isolated indexer', 'Deploy lean API and isolated indexer',
+            })
+        if active:
+            print('CLEANUP_PENDING: build/deploy still active: ' + json.dumps(active))
+            return
 
     def gc(*arguments):
         result = subprocess.run(['gcloud', *arguments, '--project=' + project, '--format=json', '--quiet'], capture_output=True, text=True, check=False)

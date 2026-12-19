@@ -1,7 +1,7 @@
 <template>
   <div
     class="message-row"
-    :class="[msg.role, { 'search-hit': searchHighlighted, 'is-disabled': msg.deleted }]"
+    :class="[msg.role, { 'search-hit': searchHighlighted, 'is-disabled': msg.disabled }]"
     :data-message-id="msg.id || ''"
   >
     <div class="message" :class="[msg.role, { 'welcome-message': isWelcome, 'is-editing': editing }]">
@@ -106,12 +106,12 @@
             @change="onUploadFilesChange"
           />
         </template>
-        <AppButton v-if="manageable && !editing" class="msg-action-btn message-state-button" :title="msg.deleted ? 'Enable' : 'Disable'" :aria-label="msg.deleted ? 'Enable' : 'Disable'" :aria-pressed="Boolean(msg.deleted)" :disabled="changingState || moving" @click="toggleDisabled">
+        <AppButton v-if="manageable && !editing" class="msg-action-btn message-state-button" :title="msg.disabled ? 'Enable' : 'Disable'" :aria-label="msg.disabled ? 'Enable' : 'Disable'" :aria-pressed="Boolean(msg.disabled)" :disabled="changingState || moving" @click="toggleDisabled">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <template v-if="msg.deleted"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></template>
+            <template v-if="msg.disabled"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></template>
             <template v-else><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A12 12 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3 3.8M6.3 6.3A20 20 0 0 0 2 12s3.5 7 10 7a12 12 0 0 0 5.7-1.7" /></template>
           </svg>
-          {{ msg.deleted ? 'Enable' : 'Disable' }}
+          {{ msg.disabled ? 'Enable' : 'Disable' }}
         </AppButton>
         <template v-if="manageable && !editing && !isFixedMessage">
           <AppButton class="msg-action-btn message-move-up" title="Move up" aria-label="Move up" :disabled="!canMove('up') || moving || changingState" @click="moveMessage('up')">
@@ -485,7 +485,7 @@ const emit = defineEmits<{
   'show-wiki': []
   'show-c4': []
   'toggle-visibility': []
-  'message-state-changed': [result: { ids: string[]; deleted: boolean }]
+  'message-state-changed': [result: { ids: string[]; disabled: boolean }]
   'message-moved': []
   'message-edited': [message: { id: string; content: string }]
 }>()
@@ -510,7 +510,7 @@ async function toggleDisabled() {
   changingState.value = true
   actionError.value = ''
   try {
-    const result = await setConversationResponseDisabled(props.conversationId, props.msg.id!, !props.msg.deleted)
+    const result = await setConversationResponseDisabled(props.conversationId, props.msg.id!, !props.msg.disabled)
     emit('message-state-changed', result)
   } catch {
     actionError.value = homeLang.value === 'pl' ? 'Nie udało się zmienić stanu wiadomości. Spróbuj ponownie.' : 'Could not change the message state. Please try again.'
@@ -537,7 +537,7 @@ const draft = ref('')
 const originalContent = ref('')
 const editError = ref('')
 const editorInput = ref<HTMLTextAreaElement | null>(null)
-const editable = computed(() => manageable.value && !props.msg.deleted && !changingState.value && !moving.value)
+const editable = computed(() => manageable.value && !props.msg.disabled && !changingState.value && !moving.value)
 const editLabels = computed(() => homeLang.value === 'pl'
   ? { edit: 'Edytuj', save: 'Zapisz', saving: 'Zapisywanie…', cancel: 'Anuluj',
       error: 'Nie udało się zapisać. Spróbuj ponownie.', denied: 'Nie masz uprawnień do edycji.',

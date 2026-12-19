@@ -463,12 +463,8 @@ watch(sseEvent, (evt) => {
     case 'visibility_changed':
       loadConversation()
       break
-    case 'message_deleted':
-      onMessageStateChanged({ ids: (evt.data.deletedIds || []) as string[], deleted: true })
-      loadConversation()
-      break
     case 'message_state_changed':
-      onMessageStateChanged({ ids: (evt.data.ids || []) as string[], deleted: Boolean(evt.data.deleted) })
+      onMessageStateChanged({ ids: (evt.data.ids || []) as string[], disabled: Boolean(evt.data.disabled) })
       loadConversation()
       break
     case 'message_moved':
@@ -821,7 +817,7 @@ async function doLoadConversation() {
         const local = messages.value[i]
         if (srv.id === local.id) {
           local.content = srv.content
-          local.deleted = srv.deleted
+          local.disabled = srv.disabled
           local.createdAt = srv.createdAt
           local.promptMessageId = srv.promptMessageId
           local.isIntroduction = srv.isIntroduction
@@ -838,10 +834,10 @@ async function doLoadConversation() {
   }
 }
 
-function onMessageStateChanged(result: { ids: string[]; deleted: boolean }) {
+function onMessageStateChanged(result: { ids: string[]; disabled: boolean }) {
   const ids = new Set(result.ids)
   for (const message of messages.value) {
-    if (message.id && ids.has(message.id)) message.deleted = result.deleted
+    if (message.id && ids.has(message.id)) message.disabled = result.disabled
   }
   window.dispatchEvent(new CustomEvent('conversation-updated'))
 }

@@ -96,7 +96,7 @@ function authHeaders(conversationId: string) {
 
 export type ChatMessage = {
   id?: string
-  deleted?: boolean
+  disabled?: boolean
   promptMessageId?: string | null
   createdAt?: string
   isIntroduction?: boolean
@@ -757,12 +757,7 @@ export async function setConversationVisibility(conversationId: string, isPublic
   return response.data as { conversationId: string; isPublic: boolean }
 }
 
-export async function deleteConversationResponse(conversationId: string, messageId: string): Promise<{ deletedIds: string[] }> {
-  const response = await api.delete(`/conversations/${conversationId}/messages/${messageId}`, { headers: authHeaders(conversationId) })
-  return response.data
-}
-
-export async function setConversationResponseDisabled(conversationId: string, messageId: string, disabled: boolean): Promise<{ ids: string[]; deleted: boolean }> {
+export async function setConversationResponseDisabled(conversationId: string, messageId: string, disabled: boolean): Promise<{ ids: string[]; disabled: boolean }> {
   const response = await api.post(`/conversations/${conversationId}/messages/${messageId}/state`, { disabled }, { headers: authHeaders(conversationId) })
   return response.data
 }
