@@ -6,7 +6,7 @@ The production API and document indexer use separate container images. PostgreSQ
 
 `Dockerfile` installs `python/requirements-api.txt` and the production Node backend. Firebase Hosting serves the frontend. The image contains no embedded Chroma/ONNX stack, pandas, Office importers, development dependencies or test fixtures. PDF rendering remains available for book covers and image references. URL submissions retain their existing character chunker. The API image omits pip, setuptools and OTLP exporters. OpenTelemetry API calls use the disabled production provider, while Sentry tracing remains available.
 
-The resident Python process loads the answer, retrieval and generation paths. It does not import the document indexing pipeline during startup. The Node process loads the caption translation client only when needed. Pub/Sub dependencies are removed from both runtimes.
+The resident Python process loads the answer, retrieval and generation paths. It does not import the document indexing pipeline during startup. Translation uses the same v2 REST endpoints and Google application credentials without the unused v3/gRPC translation SDK. Pub/Sub dependencies are removed from both runtimes.
 
 `CHATRAG_RUNTIME_ROLE=api` disables inline `/index` and `/index-stream` calls. Initial uploads, additional files and retries use the on-demand job. Local development retains inline indexing, using the same PostgreSQL/pgvector backend. Chroma is retired; existing SQL vectors and their embedding models remain unchanged.
 
@@ -22,7 +22,7 @@ The resident Python process loads the answer, retrieval and generation paths. It
 
 The API uses 1 CPU and 768 MiB; the index job uses 1 CPU and 2 GiB with a 30-minute limit. CPU allocation/billing behavior is preserved because the application has background tasks.
 
-An offline container test also passed at 512 MiB, reaching approximately 401 MiB of cgroup memory with two long-context answer preparations, image-reference preprocessing and a 32 MiB simulated upload buffer. Production uses 768 MiB to leave headroom for live SDK traffic, monitoring and caches.
+An offline container test also passed at 512 MiB, reaching approximately 427 MiB of cgroup memory with two long-context answer preparations, image-reference preprocessing and a 32 MiB simulated upload buffer. Production uses 768 MiB to leave headroom for live SDK traffic, monitoring and caches.
 
 Validation includes the Python suite, backend suite, a minimal-image test blocking Chroma and document-importer imports, real PDF cover conversion, saved chapter-context expansion, URL chunking, and 500-page native/scanned PDF preprocessing in the isolated image. External OCR/model responses in resource tests are mocked; those tests do not represent full paid OCR indexing.
 
@@ -36,11 +36,13 @@ After a successful deployment, registry cleanup inventories service templates, a
 
 Cleanup also waits while another image build/deploy is queued or running. Superseded image builds share their own cancellation group; production deployments and registry maintenance use separate queues.
 
+CI needs Artifact Registry Repository Administrator only on the regional `chatrag` repository to delete unused versions. Repository policy configuration and one-time legacy-repository removal use the project owner's session, not a project-wide administrator role for CI. The optional CLI setup flags are `--apply --configure-policies --remove-legacy`; regular deployments use only `--apply`.
+
 | Dependency | Production decision |
 | --- | --- |
 | Google Translation SDK (Node) | Replaced with the same v2 REST endpoints and Google ADC authentication; unused v3/gRPC client removed. |
 | Node standalone OTLP collector SDKs | Local development dependencies, dynamically loaded only when enabled. Optional collector peers are omitted from production; Sentry's actual runtime instrumentation remains an explicit dependency. |
-| koa-static and uuid | Removed: koa-static was unused; UUIDv4 uses Node's built-in `crypto.randomUUID`. |
+| Direct koa-static and uuid dependencies | Removed: koa-static was unused; application UUIDv4 uses Node's built-in `crypto.randomUUID`. SDKs retain their own required transitive dependencies. |
 | Sentry, Koa, PostgreSQL and GCS clients | Retained for error reporting, API routing, vectors/history and stored assets. |
 | pandas (Python) | Removed; XLSX uses streaming openpyxl, legacy XLS uses xlrd. |
 | NumPy and Chonkie | Retained: NumPy is a declared base dependency of the actual chunking library. |
@@ -52,3 +54,18 @@ Cleanup also waits while another image build/deploy is queued or running. Supers
 Image checks print per-package Node/Python sizes and enforce absence of development tools and removed packages. Image-size and preprocessing benchmarks run before publication. `backend/package-lock.json` is regenerated against the declared dependency ranges, with router 15.7.2 or newer for its middleware fixes; major upgrades are not assumed to reduce size.
 
 Message state uses `disabled` throughout SQL, API, events and UI. Migration `021-message-disabled.sql` preserves old flags while renaming the legacy column. Disabled turns remain visible to the user but are excluded from model context; enabling restores the same response/prompt pair. `/m/` links remain available.
+
+## Verified image audit: 2026-12-19
+
+Validated build `91fc96eb6df6291cbc849ad0988415a47599d164`, compared with the previous deployed build `cb7917fcfc58d16860cce55200e60c0e2aa300b3`. Sizes below are Docker's reported image sizes, using decimal MB.
+
+| Image | Before | After |
+| --- | ---: | ---: |
+| chatrag-api | 231.3 MB | 206.4 MB |
+| chatrag-indexer | 186.9 MB | 140.2 MB |
+| chatrag-lifecycle | 100.0 MB | 82.7 MB |
+| Total before shared-layer deduplication | 518.3 MB | 429.4 MB |
+
+The API installs 185 Node packages (86.4 MB of package files) and 69 Python distributions (270.6 MB). The controller installs 125 Node packages (11.6 MB). The indexer installs 80 Python distributions (284.0 MB). Installed-file sizes differ from registry storage, which shares image layers. The [build audit](https://github.com/feegloo/chatrag-app/actions/runs/50483401063) records the full per-package inventory and enabled-Sentry, resource and 500-page PDF checks.
+
+Artifact Registry storage has the same price in regional and multi-regional repositories. The first 0.5 GiB is free across the billing account, then storage is approximately USD 0.10/GiB-month. Same-region transfers to Cloud Run are free. Other projects share that free allowance; see [Google's pricing](https://cloud.google.com/artifact-registry/pricing).

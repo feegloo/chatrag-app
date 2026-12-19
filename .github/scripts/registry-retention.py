@@ -1,7 +1,8 @@
 """Retain the deployed release of each ChatRAG image; never delete a live reference.
 
-Default: inventory and deletion plan only. --apply protects live manifests,
-sets retention policies and deletes only explicitly inventoried unused versions.
+Default: inventory and deletion plan only. --apply protects live manifests
+and deletes only explicitly inventoried unused versions. Repository policies
+are owner-managed; --configure-policies is an optional one-time setup flag.
 Legacy repositories are removed only when no service, job or execution uses them.
 """
 import argparse
@@ -37,6 +38,7 @@ def main():
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--protect-only', action='store_true')
     parser.add_argument('--remove-legacy', action='store_true')
+    parser.add_argument('--configure-policies', action='store_true')
     args = parser.parse_args()
     project = os.environ['PROJECT_ID']
     root = 'europe-west1-docker.pkg.dev/' + project + '/chatrag'
@@ -126,10 +128,11 @@ def main():
             gc('artifacts', 'docker', 'tags', 'add', image, package + ':deployed-current')
     if args.protect_only:
         return
-    with tempfile.TemporaryDirectory() as directory:
-        policy = Path(directory) / 'policies.json'
-        policy.write_text(json.dumps(cleanup_policies()))
-        gc('artifacts', 'repositories', 'set-cleanup-policies', 'chatrag', '--location=europe-west1', '--policy=' + str(policy), '--no-dry-run')
+    if args.configure_policies:
+        with tempfile.TemporaryDirectory() as directory:
+            policy = Path(directory) / 'policies.json'
+            policy.write_text(json.dumps(cleanup_policies()))
+            gc('artifacts', 'repositories', 'set-cleanup-policies', 'chatrag', '--location=europe-west1', '--policy=' + str(policy), '--no-dry-run')
     # Delete parent indexes before their child manifests, then regular versions.
     deletion.sort(key=lambda image: 0 if any(row['package'] + '@' + row['version'] == image and 'index' in row.get('metadata', {}).get('mediaType', '') for row in images) else 1)
     for image in deletion:

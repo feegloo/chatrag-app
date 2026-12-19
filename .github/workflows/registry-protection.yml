@@ -1,9 +1,9 @@
-# Move existing tags with tags.update, without expanding IAM.
+# Protect live releases, then delete unused versions within the regional repository.
 name: Retain one deployed release in Belgium
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/registry-protection.yml']
+    paths: ['.github/workflows/registry-protection.yml', '.github/scripts/registry-retention.py']
   workflow_dispatch:
   workflow_run:
     workflows: ['Deploy lean API and isolated indexer']
@@ -32,7 +32,7 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
         with:
           install_components: beta
-      - run: python3 .github/scripts/registry-retention.py --apply --remove-legacy
+      - run: python3 .github/scripts/registry-retention.py --apply
       - name: Verify resource limits and cleanup preview
         run: |
           gcloud run services describe chatrag --project="$PROJECT_ID" --region=europe-west1 --format='json(status.traffic,spec.template.spec.containers[0].resources,spec.template.metadata.annotations)'
