@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 25
     env:
       PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      IMAGE_ROOT: europe-west1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/chatrag
       VERIFIED_BUILD_SHA: ${{ github.event.workflow_run.head_sha || inputs.verified_build_sha }}
       RUNTIME_SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
@@ -48,8 +49,8 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - name: Patch the validated API image with the tested upload dispatch
         run: |
-          gcloud auth configure-docker gcr.io --quiet
-          base="gcr.io/$PROJECT_ID/chatrag-api:$VERIFIED_BUILD_SHA"
+          gcloud auth configure-docker europe-west1-docker.pkg.dev --quiet
+          base="$IMAGE_ROOT/chatrag-api:$VERIFIED_BUILD_SHA"
           docker pull "$base"
           patch="$RUNNER_TEMP/lean-patch"
           mkdir -p "$patch/backend"
@@ -59,10 +60,10 @@ jobs:
           FROM ${BASE_IMAGE}
           COPY backend/dist /app/backend/dist
           DOCKER
-          docker buildx build --platform linux/amd64 --file "$RUNNER_TEMP/Dockerfile.lean-patch" --build-arg "BASE_IMAGE=$base" --tag "gcr.io/$PROJECT_ID/chatrag-api:$RUNTIME_SOURCE_SHA" --load "$patch"
+          docker buildx build --platform linux/amd64 --file "$RUNNER_TEMP/Dockerfile.lean-patch" --build-arg "BASE_IMAGE=$base" --tag "$IMAGE_ROOT/chatrag-api:$RUNTIME_SOURCE_SHA" --load "$patch"
       - name: Verify final API container and both resident servers
         run: |
-          image="gcr.io/$PROJECT_ID/chatrag-api:$RUNTIME_SOURCE_SHA"
+          image="$IMAGE_ROOT/chatrag-api:$RUNTIME_SOURCE_SHA"
           docker run --rm --cpus=1 --memory=768m --memory-swap=768m --network=none \
             -e SENTRY_DSN= -v "$PWD/python/tests:/checks:ro" \
             --entrypoint /app/python/.venv/bin/python "$image" -m unittest discover -s /checks -p test_runtime_profiles.py -v

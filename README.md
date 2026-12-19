@@ -32,6 +32,8 @@ Open `http://localhost:5173`. The backend listens on port 3000.
 
 Firebase Hosting serves the frontend. Cloud Run hosts the API and wake/idle controller. An on-demand Cloud Run Job indexes files into Cloud SQL PostgreSQL. GCS stores uploaded files and generated assets.
 
+Production images live in `europe-west1-docker.pkg.dev/chatbotqa-app/chatrag`: `chatrag-api`, `chatrag-indexer`, and the small `chatrag-lifecycle` wake/idle controller. After a successful deployment, cleanup retains one deployed release per image. Temporary build candidates may coexist until deployment finishes; unused candidates expire after one day.
+
 The ChatGPT task **Chatrag wybudzenie Lalka** requests `POST https://chatrag.app/api/wake` daily at **17:50 Europe/Warsaw**. Normal inactivity-based shutdown remains enabled.
 
 - [Architecture](ARCHITECTURE.md)

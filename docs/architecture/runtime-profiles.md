@@ -27,3 +27,23 @@ An offline container test also passed at 512 MiB, reaching approximately 401 MiB
 Validation includes the Python suite, backend suite, a minimal-image test blocking Chroma and document-importer imports, real PDF cover conversion, saved chapter-context expansion, URL chunking, and 500-page native/scanned PDF preprocessing in the isolated image. External OCR/model responses in resource tests are mocked; those tests do not represent full paid OCR indexing.
 
 The scoped deployment workflow checks the exact candidate revision and health before switching traffic. On failure it restores the prior traffic revision and indexing job configuration. Registry protection runs in a separate concurrency group so metadata maintenance cannot cancel a queued application deployment.
+
+## Registry and dependency retention
+
+All three production images use `europe-west1-docker.pkg.dev/chatbotqa-app/chatrag`, colocated with Cloud Run and Cloud SQL. The controller remains a separate Node-only image because it must wake the SQL database while the API is sleeping. Its dependency closure is pruned separately from the API.
+
+After a successful deployment, registry cleanup inventories service templates, active/tagged revisions, jobs and running executions across regions. It retains the deployed release of each package and any child manifests. It refuses pruning if multiple releases are live, and removes legacy repositories only when no live resource references them. Background policies retain `deployed-current` and expire unused build candidates after 24 hours.
+
+| Dependency | Production decision |
+| --- | --- |
+| Google Translation SDK (Node) | Replaced with the same v2 REST endpoints and Google ADC authentication; unused v3/gRPC client removed. |
+| Node OTLP exporter/collector SDKs | Local development dependencies, dynamically loaded only when enabled; Sentry remains in the API. |
+| Sentry, Koa, PostgreSQL and GCS clients | Retained for error reporting, API routing, vectors/history and stored assets. |
+| pandas (Python) | Removed; XLSX uses streaming openpyxl, legacy XLS uses xlrd. |
+| NumPy and Chonkie | Retained: NumPy is a declared base dependency of the actual chunking library. |
+| PyMuPDF and Pillow | Retained for PDF covers, chapter/page extraction and image-reference preprocessing. |
+| Google Vision and its gRPC/auth dependencies | Retained for reverse-image metadata enrichment exposed by the API. |
+| LangChain OpenAI/Core and LangSmith | Retained as the active model integration and its declared dependencies; unused LangChain/community meta-packages removed from local requirements. |
+| Python installer and bytecode caches | pip/setuptools removed from virtual environments after dependency validation; installs omit compiled bytecode. |
+
+Image checks print per-package Node/Python sizes and enforce absence of development tools and removed packages. Image-size and preprocessing benchmarks run before publication. `backend/package-lock.json` is regenerated against the declared dependency ranges, with router 15.7.2 or newer for its middleware fixes; major upgrades are not assumed to reduce size.

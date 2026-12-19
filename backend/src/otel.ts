@@ -9,30 +9,34 @@
  *   OTEL_SERVICE_NAME            — service name (default: chatrag-backend)
  *   OTEL_ENABLED                 — set to "false" to disable (default: true)
  */
-import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http'
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
-import { HttpInstrumentation } from '@opentelemetry/instrumentation-http'
-import { KoaInstrumentation } from '@opentelemetry/instrumentation-koa'
-import { resourceFromAttributes } from '@opentelemetry/resources'
-import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics'
-import { NodeSDK } from '@opentelemetry/sdk-node'
-import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions'
 
 const enabled = (process.env.OTEL_ENABLED ?? 'true').toLowerCase()
 if (enabled === 'false' || enabled === '0') {
   console.log('[OTel] Disabled via OTEL_ENABLED=false')
 } else {
+  // The optional local collector stack is not installed in production images.
+  // Sentry's error reporting and tracing remain part of the production runtime.
+  const [metrics, traces, http, koa, resources, sdkMetrics, sdkNode, conventions] = await Promise.all([
+    import('@opentelemetry/exporter-metrics-otlp-http'),
+    import('@opentelemetry/exporter-trace-otlp-http'),
+    import('@opentelemetry/instrumentation-http'),
+    import('@opentelemetry/instrumentation-koa'),
+    import('@opentelemetry/resources'),
+    import('@opentelemetry/sdk-metrics'),
+    import('@opentelemetry/sdk-node'),
+    import('@opentelemetry/semantic-conventions'),
+  ])
   const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? 'http://localhost:4318'
   const serviceName = process.env.OTEL_SERVICE_NAME ?? 'chatrag-backend'
 
-  const sdk = new NodeSDK({
-    resource: resourceFromAttributes({ [ATTR_SERVICE_NAME]: serviceName }),
-    traceExporter: new OTLPTraceExporter({ url: `${endpoint}/v1/traces` }),
-    metricReader: new PeriodicExportingMetricReader({
-      exporter: new OTLPMetricExporter({ url: `${endpoint}/v1/metrics` }),
+  const sdk = new sdkNode.NodeSDK({
+    resource: resources.resourceFromAttributes({ [conventions.ATTR_SERVICE_NAME]: serviceName }),
+    traceExporter: new traces.OTLPTraceExporter({ url: `${endpoint}/v1/traces` }),
+    metricReader: new sdkMetrics.PeriodicExportingMetricReader({
+      exporter: new metrics.OTLPMetricExporter({ url: `${endpoint}/v1/metrics` }),
       exportIntervalMillis: 15_000,
     }),
-    instrumentations: [new HttpInstrumentation(), new KoaInstrumentation()],
+    instrumentations: [new http.HttpInstrumentation(), new koa.KoaInstrumentation()],
   })
 
   sdk.start()

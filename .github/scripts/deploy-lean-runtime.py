@@ -23,8 +23,9 @@ lifecycle_previous = next(t['revisionName'] for t in lifecycle['status']['traffi
 rollback = Path(os.environ['RUNNER_TEMP'])/'index-rollback.json'
 rollback.write_text(json.dumps({'apiVersion':'run.googleapis.com/v1','kind':'Job','metadata':{'name':'chatrag-index-on-demand'},'spec':job['spec']}))
 candidate = 'chatrag-lean-'+os.environ['GITHUB_RUN_ID']
-api_image = 'gcr.io/'+project+'/chatrag-api:'+os.getenv('RUNTIME_SOURCE_SHA',os.environ['GITHUB_SHA'])
-index_image = 'gcr.io/'+project+'/chatrag-indexer:'+os.environ['VERIFIED_BUILD_SHA']
+image_root = os.getenv('IMAGE_ROOT', 'europe-west1-docker.pkg.dev/'+project+'/chatrag')
+api_image = image_root+'/chatrag-api:'+os.getenv('RUNTIME_SOURCE_SHA',os.environ['GITHUB_SHA'])
+index_image = image_root+'/chatrag-indexer:'+os.environ['VERIFIED_BUILD_SHA']
 try:
     gc('run','jobs','update','chatrag-index-on-demand','--image='+index_image,'--command=/app/python/.venv/bin/python','--args=/app/python/src/run_indexing_job.py','--update-env-vars=CHATRAG_RUNTIME_ROLE=indexer,WORKER_MODE=cloud_run,VECTOR_BACKEND=postgres','--remove-env-vars=CHROMA_MODE,CHROMA_API_KEY,CHROMA_TENANT,CHROMA_DATABASE,CHROMA_HTTP_HOST,CHROMA_PERSIST_DIR,ANONYMIZED_TELEMETRY','--cpu=1','--memory=2Gi','--task-timeout=30m')
     gc('run','services','update','chatrag','--image='+api_image,'--cpu=1','--memory=768Mi','--min-instances=0','--max-instances=1','--update-env-vars=CHATRAG_RUNTIME_ROLE=api,VECTOR_BACKEND=postgres','--remove-env-vars=CHROMA_MODE,CHROMA_API_KEY,CHROMA_TENANT,CHROMA_DATABASE,CHROMA_HTTP_HOST,CHROMA_PERSIST_DIR,ANONYMIZED_TELEMETRY','--revision-suffix=lean-'+os.environ['GITHUB_RUN_ID'],'--no-traffic','--tag=lean-check')
@@ -46,7 +47,7 @@ try:
     gc('run','services','update-traffic','chatrag','--remove-tags=lean-check')
     state = gc('run','services','describe','chatrag')
     assert any(t.get('revisionName')==candidate and t.get('percent')==100 for t in state['status']['traffic'])
-    lifecycle_image = 'gcr.io/'+project+'/chatrag-lifecycle:'+os.environ['VERIFIED_BUILD_SHA']
+    lifecycle_image = image_root+'/chatrag-lifecycle:'+os.environ['VERIFIED_BUILD_SHA']
     lifecycle_candidate = 'chatrag-lifecycle-lean-'+os.environ['GITHUB_RUN_ID']
     gc('run','services','update','chatrag-lifecycle','--image='+lifecycle_image,'--command=node','--args=dist/lifecycle-controller.js','--revision-suffix=lean-'+os.environ['GITHUB_RUN_ID'],'--no-traffic','--tag=lifecycle-check')
     controller = gc('run','services','describe','chatrag-lifecycle')

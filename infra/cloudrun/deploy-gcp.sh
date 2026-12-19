@@ -21,8 +21,8 @@ fi
 PROJECT_ID="${GCP_PROJECT_ID:-}"
 REGION="europe-west1"
 SERVICE_NAME="chatrag"
-IMAGE="gcr.io/${PROJECT_ID}/chatrag-api"
-INDEX_IMAGE="gcr.io/${PROJECT_ID}/chatrag-indexer"
+IMAGE="europe-west1-docker.pkg.dev/${PROJECT_ID}/chatrag/chatrag-api"
+INDEX_IMAGE="europe-west1-docker.pkg.dev/${PROJECT_ID}/chatrag/chatrag-indexer"
 APP_DOCKERFILE="Dockerfile"
 RUNTIME_ROLE="api"
 ON_DEMAND_INDEXING=true
@@ -209,7 +209,7 @@ fi
 # ── Step 6: Build Docker image ───────────────────────────────────────────────
 info "Step 6/9: Building Docker image..."
 
-gcloud auth configure-docker --quiet
+gcloud auth configure-docker europe-west1-docker.pkg.dev --quiet
 
 # In CI use buildx with GHA layer cache for fast rebuilds; locally use plain docker build.
 if [[ -n "${CI:-}" ]]; then

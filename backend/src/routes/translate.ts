@@ -1,6 +1,7 @@
 import { normalizeError } from '../utils/errors.js'
 import Router from '@koa/router'
 import { config } from '../config.js'
+import { googleTranslate, googleDetectLanguage } from '../utils/google-translate.js'
 
 export const translateRouter = new Router()
 
@@ -57,23 +58,6 @@ async function ollamaDetectLanguage(text: string): Promise<{ language: string; c
 // ---------------------------------------------------------------------------
 // Google Cloud Translation (online path — used when LLM_PROVIDER=openai)
 // ---------------------------------------------------------------------------
-async function googleTranslate(texts: string[], targetLang: string, sourceLang?: string): Promise<string[]> {
-  const { Translate } = await import('@google-cloud/translate/build/src/v2/index.js')
-  const client = new Translate()
-  const options: { from?: string; to: string; format: 'text' } = { to: targetLang, format: 'text' }
-  if (sourceLang) options.from = sourceLang
-  const [translations] = await client.translate(texts, options)
-  return Array.isArray(translations) ? translations : [translations]
-}
-
-async function googleDetectLanguage(text: string): Promise<{ language: string; confidence: number }> {
-  const { Translate } = await import('@google-cloud/translate/build/src/v2/index.js')
-  const client = new Translate()
-  const [detection] = await client.detect(text.slice(0, 500))
-  const det = Array.isArray(detection) ? detection[0] : detection
-  return { language: det.language, confidence: det.confidence }
-}
-
 /**
  * POST /translate
  * Body: { texts: string[], targetLang: string, sourceLang?: string }

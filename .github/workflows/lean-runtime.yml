@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 40
     env:
       PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      IMAGE_ROOT: europe-west1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/chatrag
       OTEL_ENABLED: 'false'
       OTEL_SDK_DISABLED: 'true'
     steps:
@@ -35,7 +36,7 @@ jobs:
           node-version: '22'
       - name: Validate RAG, chapters, character references, uploads and backend contracts
         run: |
-          pip install --quiet -r python/requirements-indexer.txt ruff pytest pytest-asyncio pytest-mock
+          pip install --quiet -r python/requirements-indexer.txt ruff pytest pytest-asyncio pytest-mock xlwt
           (cd python && ruff check . && python -m pytest -m 'not slow' -q)
           npm --prefix backend ci --no-audit --no-fund
           npm --prefix backend run lint
@@ -48,28 +49,38 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - name: Build separate API and indexer images
         run: |
-          gcloud auth configure-docker gcr.io --quiet
-          docker buildx build --platform linux/amd64 --file Dockerfile --tag "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" --load .
-          docker buildx build --platform linux/amd64 --file Dockerfile --target lifecycle --tag "gcr.io/$PROJECT_ID/chatrag-lifecycle:$GITHUB_SHA" --load .
-          docker buildx build --platform linux/amd64 --file python/Dockerfile.indexer --tag "gcr.io/$PROJECT_ID/chatrag-indexer:$GITHUB_SHA" --load python/
+          gcloud auth configure-docker europe-west1-docker.pkg.dev --quiet
+          docker buildx build --platform linux/amd64 --file Dockerfile --tag "$IMAGE_ROOT/chatrag-api:$GITHUB_SHA" --load .
+          docker buildx build --platform linux/amd64 --file Dockerfile --target lifecycle --tag "$IMAGE_ROOT/chatrag-lifecycle:$GITHUB_SHA" --load .
+          docker buildx build --platform linux/amd64 --file python/Dockerfile.indexer --tag "$IMAGE_ROOT/chatrag-indexer:$GITHUB_SHA" --load python/
       - name: Verify the API with no Chroma or document importers installed
         run: |
           docker run --rm --cpus=1 --memory=512m --memory-swap=512m --network=none \
             -e SENTRY_DSN= -v "$PWD/python/tests:/checks:ro" \
-            --entrypoint /app/python/.venv/bin/python "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" \
+            --entrypoint /app/python/.venv/bin/python "$IMAGE_ROOT/chatrag-api:$GITHUB_SHA" \
             -m unittest discover -s /checks -p test_runtime_profiles.py -v
       - name: Verify installed API packages and dependency consistency
         run: |
           docker run --rm --network=none --entrypoint /app/python/.venv/bin/python \
             -v "$PWD/.github/scripts/api-image-audit.py:/audit.py:ro" \
-            "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" /audit.py
+            "$IMAGE_ROOT/chatrag-api:$GITHUB_SHA" /audit.py
+      - name: Audit production Node packages and the standalone indexer
+        run: |
+          for role in api lifecycle; do
+            docker run --rm --network=none --entrypoint node \
+              -v "$PWD/.github/scripts/node-image-audit.mjs:/audit-node.mjs:ro" \
+              "$IMAGE_ROOT/chatrag-$role:$GITHUB_SHA" /audit-node.mjs /app/backend/node_modules "$role"
+          done
+          docker run --rm --network=none --entrypoint /app/python/.venv/bin/python \
+            -e CHATRAG_AUDIT_ROLE=indexer -v "$PWD/.github/scripts/api-image-audit.py:/audit.py:ro" \
+            "$IMAGE_ROOT/chatrag-indexer:$GITHUB_SHA" /audit.py
       - name: Measure concurrent long-context answers, image preparation and upload memory
         run: |
           docker run --rm --cpus=1 --memory=512m --memory-swap=512m --network=none --tmpfs /tmp:size=268435456 \
             -e DATABASE_URL=postgresql://offline:offline@127.0.0.1:1/offline -e OPENAI_API_KEY=offline-test \
             -e SENTRY_DSN= -e OTEL_ENABLED=false -e OTEL_SDK_DISABLED=true -e WORKER_MODE=inline -e RESOURCE_STRESS=true \
             -v "$PWD/.github/scripts/resource-benchmark.py:/benchmark.py:ro" \
-            --entrypoint /app/python/.venv/bin/python "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" /benchmark.py application \
+            --entrypoint /app/python/.venv/bin/python "$IMAGE_ROOT/chatrag-api:$GITHUB_SHA" /benchmark.py application \
             > "$RUNNER_TEMP/api-resource-result.log" 2>&1 || { tail -60 "$RUNNER_TEMP/api-resource-result.log"; exit 1; }
           grep 'BENCHMARK_RESULT=' "$RUNNER_TEMP/api-resource-result.log"
       - name: Validate 500-page PDF processing in the standalone indexer
@@ -78,12 +89,12 @@ jobs:
             -e DATABASE_URL= -e OPENAI_API_KEY=offline-test -e SENTRY_DSN= -e OTEL_SDK_DISABLED=true \
             -e PDF_PAGE_WORKERS=1 -e PDF_IMAGE_WORKERS=2 \
             -v "$PWD/test-files:/fixtures:ro" -v "$PWD/.github/scripts/resource-benchmark.py:/benchmark.py:ro" \
-            --entrypoint /app/python/.venv/bin/python "gcr.io/$PROJECT_ID/chatrag-indexer:$GITHUB_SHA" /benchmark.py indexing \
+            --entrypoint /app/python/.venv/bin/python "$IMAGE_ROOT/chatrag-indexer:$GITHUB_SHA" /benchmark.py indexing \
             > "$RUNNER_TEMP/index-resource-result.log" 2>&1 || { tail -60 "$RUNNER_TEMP/index-resource-result.log"; exit 1; }
           grep 'BENCHMARK_RESULT=' "$RUNNER_TEMP/index-resource-result.log"
       - name: Validate the lifecycle controller without Python
         run: |
-          image="gcr.io/$PROJECT_ID/chatrag-lifecycle:$GITHUB_SHA"
+          image="$IMAGE_ROOT/chatrag-lifecycle:$GITHUB_SHA"
           docker run --rm --network=none --entrypoint node "$image" -e "const fs=require('node:fs'); if(fs.existsSync('/app/python')) process.exit(1); require('koa'); require('@google-cloud/storage'); require('pg')"
           docker run -d --name lifecycle-check --network=none "$image"
           for attempt in $(seq 1 30); do
@@ -94,7 +105,7 @@ jobs:
           docker rm -f lifecycle-check
       - name: Publish only images that passed resource and functional checks
         run: |
-          docker image inspect "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA" "gcr.io/$PROJECT_ID/chatrag-indexer:$GITHUB_SHA" "gcr.io/$PROJECT_ID/chatrag-lifecycle:$GITHUB_SHA" --format='IMAGE_SIZE {{.RepoTags}} {{.Size}}'
-          docker push "gcr.io/$PROJECT_ID/chatrag-api:$GITHUB_SHA"
-          docker push "gcr.io/$PROJECT_ID/chatrag-indexer:$GITHUB_SHA"
-          docker push "gcr.io/$PROJECT_ID/chatrag-lifecycle:$GITHUB_SHA"
+          docker image inspect "$IMAGE_ROOT/chatrag-api:$GITHUB_SHA" "$IMAGE_ROOT/chatrag-indexer:$GITHUB_SHA" "$IMAGE_ROOT/chatrag-lifecycle:$GITHUB_SHA" --format='IMAGE_SIZE {{.RepoTags}} {{.Size}}'
+          docker push "$IMAGE_ROOT/chatrag-api:$GITHUB_SHA"
+          docker push "$IMAGE_ROOT/chatrag-indexer:$GITHUB_SHA"
+          docker push "$IMAGE_ROOT/chatrag-lifecycle:$GITHUB_SHA"

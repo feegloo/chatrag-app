@@ -1,7 +1,8 @@
-"""Keep two recent versions per image package, plus referenced deployment images.
+"""Retain the deployed release of each ChatRAG image; never delete a live reference.
 
-No SQL or application calls. Tags protect rollback/runtime images before enabling
-repository cleanup. Dry-run is the default; --apply enables the managed policies.
+Default: inventory and deletion plan only. --apply protects live manifests,
+sets retention policies and deletes only explicitly inventoried unused versions.
+Legacy repositories are removed only when no service, job or execution uses them.
 """
 import argparse
 import json
@@ -10,113 +11,125 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-parser = argparse.ArgumentParser()
-parser.add_argument('--apply', action='store_true')
-parser.add_argument('--protect-only', action='store_true')
-args = parser.parse_args()
-project = os.environ['PROJECT_ID']
-region = 'europe-west1'
+PACKAGES = {'chatrag-api', 'chatrag-indexer', 'chatrag-lifecycle'}
 
-def gc(*arguments):
-    process = subprocess.run(['gcloud', *arguments, '--project='+project, '--format=json', '--quiet'], capture_output=True, text=True)
-    if process.returncode:
-        raise RuntimeError(process.stderr[-1500:])
-    return json.loads(process.stdout or 'null')
 
-references = {}
-repositories = [('us', 'gcr.io'), ('europe-west1', 'cloud-run-source-deploy')]
-subprocess.run(['gcloud','auth','configure-docker','us-docker.pkg.dev,europe-west1-docker.pkg.dev','--quiet'], check=True, capture_output=True)
-recent_releases = []
-resolved_tags = {}
-for location, repository in repositories:
-    inventory = gc('artifacts','docker','images','list',location+'-docker.pkg.dev/'+project+'/'+repository,'--include-tags','--limit=10000')
-    packages = {}
-    for image in inventory:
-        packages.setdefault(image['package'], []).append(image)
-        for tag in image.get('tags', []):
-            resolved_tags[image['package']+':'+tag.rsplit(':', 1)[-1]] = image['version']
-    for package, images in packages.items():
-        children = set()
-        count = 0
-        for image in sorted(images, key=lambda image:image['createTime'], reverse=True):
-            digest = image['version']
-            metadata = image.get('metadata', {})
-            media_type = metadata.get('mediaType', '')
-            if digest in children:
+def canonical(image, project):
+    return image.replace('gcr.io/' + project + '/', 'us-docker.pkg.dev/' + project + '/gcr.io/', 1) if image.startswith('gcr.io/' + project + '/') else image
+
+
+def split_image(image):
+    if '@' in image:
+        return tuple(image.split('@', 1))
+    return image.rsplit(':', 1)[0], None
+
+
+def cleanup_policies():
+    return [
+        {'name': 'delete-unused', 'action': {'type': 'Delete'}, 'condition': {'tagState': 'any', 'olderThan': '86400s'}},
+        {'name': 'keep-current-deployment', 'action': {'type': 'Keep'}, 'condition': {'tagState': 'tagged', 'tagPrefixes': ['deployed-current']}},
+    ]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--protect-only', action='store_true')
+    parser.add_argument('--remove-legacy', action='store_true')
+    args = parser.parse_args()
+    project = os.environ['PROJECT_ID']
+    root = 'europe-west1-docker.pkg.dev/' + project + '/chatrag'
+    legacy = [('us', 'gcr.io'), ('europe-west1', 'cloud-run-source-deploy')]
+
+    def gc(*arguments):
+        result = subprocess.run(['gcloud', *arguments, '--project=' + project, '--format=json', '--quiet'], capture_output=True, text=True, check=False)
+        if result.returncode:
+            raise RuntimeError(result.stderr[-2000:])
+        return json.loads(result.stdout or 'null')
+
+    references = []
+    for service in gc('run', 'services', 'list', '--platform=managed'):
+        region = service['metadata']['labels']['cloud.googleapis.com/location']
+        references.extend(c['image'] for c in service['spec']['template']['spec']['containers'])
+        for traffic in service.get('status', {}).get('traffic', []):
+            if traffic.get('revisionName') and (traffic.get('percent', 0) > 0 or traffic.get('tag')):
+                revision = gc('run', 'revisions', 'describe', traffic['revisionName'], '--region=' + region)
+                references.extend(c['image'] for c in revision['spec']['containers'])
+    # Omitting --region inventories all regions, not just the current default.
+    for job in gc('run', 'jobs', 'list'):
+        region = job['metadata']['labels']['cloud.googleapis.com/location']
+        references.extend(c['image'] for c in job['spec']['template']['spec']['template']['spec']['containers'])
+        for execution in gc('run', 'jobs', 'executions', 'list', '--job=' + job['metadata']['name'], '--region=' + region):
+            if not execution.get('status', {}).get('completionTime'):
+                references.extend(c['image'] for c in execution['spec']['template']['spec']['containers'])
+    for pool in gc('beta', 'run', 'worker-pools', 'list'):
+        references.extend(c['image'] for c in pool['spec']['template']['spec']['containers'])
+    references = sorted({canonical(image, project) for image in references})
+    print('LIVE_IMAGE_REFERENCES=' + json.dumps(references))
+    images = gc('artifacts', 'docker', 'images', 'list', root, '--include-tags', '--limit=10000')
+    tags = {image['package'] + ':' + tag.rsplit(':', 1)[-1]: image['version'] for image in images for tag in image.get('tags', [])}
+    protected = set()
+    for image in references:
+        if image.startswith(root + '/'):
+            package, digest = split_image(image)
+            digest = digest or tags.get(image)
+            if not digest:
+                raise RuntimeError('Cannot resolve live image: ' + image)
+            protected.add(package + '@' + digest)
+    if {image.split('@')[0].removeprefix(root + '/') for image in protected} != PACKAGES:
+        print('MIGRATION_PENDING: keep all old images until all three runtimes use the regional repository.')
+        return
+    # Refuse to prune during a concurrent deploy or when an older execution is
+    # still live. The next successful deployment will reconcile it safely.
+    if len(protected) != len(PACKAGES):
+        print('CLEANUP_PENDING: multiple live releases; no versions were deleted.')
+        return
+    current = set(protected)
+    subprocess.run(['gcloud', 'auth', 'configure-docker', 'europe-west1-docker.pkg.dev', '--quiet'], check=True, capture_output=True)
+    for image in current:
+        raw = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', '--raw', image], capture_output=True, text=True, check=True)
+        manifest = json.loads(raw.stdout)
+        protected.update(image.split('@')[0] + '@' + child['digest'] for child in manifest.get('manifests', []))
+    deletion = [image['package'] + '@' + image['version'] for image in images
+                if image['package'].removeprefix(root + '/') in PACKAGES
+                and image['package'] + '@' + image['version'] not in protected]
+    print('REGISTRY_CLEANUP_PLAN=' + json.dumps({'keep': sorted(protected), 'delete': deletion, 'apply': args.apply}))
+    if not (args.apply or args.protect_only):
+        return
+    for image in sorted(current):
+        package, digest = split_image(image)
+        if tags.get(package + ':deployed-current') == digest:
+            continue
+        if package + ':deployed-current' in tags:
+            gc('artifacts', 'tags', 'update', 'deployed-current', '--package=' + package.rsplit('/', 1)[-1], '--repository=chatrag', '--location=europe-west1', '--version=' + digest)
+        else:
+            gc('artifacts', 'docker', 'tags', 'add', image, package + ':deployed-current')
+    if args.protect_only:
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        policy = Path(directory) / 'policies.json'
+        policy.write_text(json.dumps(cleanup_policies()))
+        gc('artifacts', 'repositories', 'set-cleanup-policies', 'chatrag', '--location=europe-west1', '--policy=' + str(policy), '--no-dry-run')
+    # Delete parent indexes before their child manifests, then regular versions.
+    deletion.sort(key=lambda image: 0 if any(row['package'] + '@' + row['version'] == image and 'index' in row.get('metadata', {}).get('mediaType', '') for row in images) else 1)
+    for image in deletion:
+        gc('artifacts', 'docker', 'images', 'delete', image, '--delete-tags')
+        print('DELETED_UNUSED_VERSION=' + image)
+    if args.remove_legacy:
+        existing = {repo['name'] for repo in gc('artifacts', 'repositories', 'list', '--location=all')}
+        for location, name in legacy:
+            prefix = location + '-docker.pkg.dev/' + project + '/' + name + '/'
+            resource = f'projects/{project}/locations/{location}/repositories/{name}'
+            if resource not in existing:
                 continue
-            is_index = 'index' in media_type or 'manifest.list' in media_type
-            size = metadata.get('imageSizeBytes')
-            # BuildKit attestations are separate tiny manifests, not releases.
-            if not is_index and (not str(size).isdigit() or int(size) < 100_000):
-                continue
-            if is_index:
-                process = subprocess.run(['docker','buildx','imagetools','inspect','--raw',package+'@'+digest], capture_output=True, text=True, check=True)
-                children.update(child['digest'] for child in json.loads(process.stdout).get('manifests', []))
-            recent_releases.append((f'deployed-release-{count}', package+'@'+digest))
-            count += 1
-            if count == 2:
-                break
-services = gc('run', 'services', 'list', '--platform=managed')
-for service in services:
-    name = service['metadata']['name']
-    service_region = service['metadata'].get('labels', {}).get('cloud.googleapis.com/location', region)
-    for i, container in enumerate(service['spec']['template']['spec']['containers']):
-        references[f'deployed-service-{name}-template-{i}'] = container['image']
-    for traffic in service.get('status', {}).get('traffic', []):
-        revision_name = traffic.get('revisionName')
-        if revision_name and (traffic.get('percent', 0) > 0 or traffic.get('tag')):
-            revision = gc('run', 'revisions', 'describe', revision_name, '--region='+service_region)
-            for i, container in enumerate(revision['spec']['containers']):
-                references[f'deployed-service-{name}-{traffic.get("tag", "active")}-{i}'] = container['image']
-for job in gc('run', 'jobs', 'list', '--region='+region):
-    for i, container in enumerate(job['spec']['template']['spec']['template']['spec']['containers']):
-        references[f'deployed-job-{job["metadata"]["name"]}-{i}'] = container['image']
-for pool in gc('beta', 'run', 'worker-pools', 'list', '--region='+region):
-    for i, container in enumerate(pool['spec']['template']['spec']['containers']):
-        references[f'deployed-worker-pool-{pool["metadata"]["name"]}-{i}'] = container['image']
+            if any(image.startswith(prefix) for image in references):
+                raise RuntimeError('Legacy repository is still referenced: ' + resource)
+            gc('artifacts', 'repositories', 'delete', name, '--location=' + location)
+            print('DELETED_UNUSED_REPOSITORY=' + resource)
+    repository = gc('artifacts', 'repositories', 'describe', 'chatrag', '--location=europe-west1')
+    final = gc('artifacts', 'docker', 'images', 'list', root, '--include-tags', '--limit=10000')
+    print('REGISTRY_RETENTION_VERIFIED=' + json.dumps({'repository': repository['name'], 'sizeBytes': repository.get('sizeBytes'), 'cleanupPolicies': repository.get('cleanupPolicies'), 'cleanupPolicyDryRun': repository.get('cleanupPolicyDryRun'), 'images': final}))
 
-for tag, image in sorted(references.items()) + recent_releases:
-    if image.startswith('gcr.io/'+project+'/'):
-        image = image.replace('gcr.io/'+project+'/', 'us-docker.pkg.dev/'+project+'/gcr.io/', 1)
-    affected = ('us-docker.pkg.dev/'+project+'/gcr.io/', 'europe-west1-docker.pkg.dev/'+project+'/cloud-run-source-deploy/')
-    if not image.startswith(affected):
-        print('Outside cleanup repositories:', tag)
-        continue
-    # Resolve mutable tags before adding deployment protection tags.
-    # Inventory lookup avoids an unrelated Container Analysis permission needed
-    # by `docker images describe` on this project.
-    digest = image.split('@', 1)[1] if '@' in image else resolved_tags[image]
-    package = image.split('@')[0].rsplit(':', 1)[0] if '@' not in image else image.split('@')[0]
-    target = package+':'+tag
-    previous_digest = resolved_tags.get(target)
-    if previous_digest == digest:
-        print('Already protected', tag, digest)
-        continue
-    if previous_digest:
-        host, _, repository, package_name = package.split('/', 3)
-        location = host.removesuffix('-docker.pkg.dev')
-        # Docker tags add deletes/recreates existing tags and needs tags.delete.
-        # The generic update command uses tags.update, already held by Writer.
-        gc('artifacts','tags','update',tag,'--package='+package_name,
-           '--repository='+repository,'--location='+location,'--version='+digest)
-    else:
-        gc('artifacts', 'docker', 'tags', 'add', package+'@'+digest, target)
-    resolved_tags[target] = digest
-    print('Protected', tag, digest)
 
-if args.protect_only:
-    print('Deployment images protected; cleanup mode was not changed.')
-    raise SystemExit(0)
-
-policies = [
-    {'name':'delete-old-images', 'action':{'type':'Delete'}, 'condition':{'tagState':'any','olderThan':'86400s'}},
-    {'name':'keep-two-recent', 'action':{'type':'Keep'}, 'mostRecentVersions':{'keepCount':2}},
-    {'name':'keep-deployed-images', 'action':{'type':'Keep'}, 'condition':{'tagState':'tagged','tagPrefixes':['deployed-']}},
-]
-with tempfile.TemporaryDirectory() as directory:
-    path = Path(directory) / 'policies.json'
-    path.write_text(json.dumps(policies))
-    for location, repository in repositories:
-        gc('artifacts', 'repositories', 'set-cleanup-policies', repository, '--location='+location, '--policy='+str(path), '--no-dry-run' if args.apply else '--dry-run')
-        current = gc('artifacts', 'repositories', 'describe', repository, '--location='+location)
-        print(json.dumps({key:current.get(key) for key in ('name','sizeBytes','cleanupPolicies','cleanupPolicyDryRun')}))
+if __name__ == '__main__':
+    main()

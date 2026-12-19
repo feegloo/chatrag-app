@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import csv
 import io
 import json
 import logging
@@ -853,13 +854,45 @@ def extract_pptx(path: Path) -> str:
 
 
 def extract_spreadsheet(path: Path) -> str:
-    import pandas as pd
-
-    excel_file = pd.ExcelFile(path)
     sections: list[str] = []
-    for sheet_name in excel_file.sheet_names:
-        df = excel_file.parse(sheet_name)
-        sections.append(f"# Sheet: {sheet_name}\n\n{df.fillna('').to_csv(index=False)}")
+
+    def append_sheet(name: str, rows: Iterable[Iterable[object]]) -> None:
+        output = io.StringIO(newline="")
+        writer = csv.writer(output, lineterminator="\n")
+        width = 0
+        for row in rows:
+            values = ["" if value is None else value for value in row]
+            width = max(width, len(values))
+            writer.writerow(values + [""] * (width - len(values)))
+        sections.append(f"# Sheet: {name}\n\n{output.getvalue()}")
+
+    if path.suffix.lower() == ".xls":
+        import xlrd
+
+        with xlrd.open_workbook(str(path), on_demand=True) as workbook:
+            for sheet in workbook.sheets():
+                def values(current_sheet=sheet):
+                    for row in current_sheet.get_rows():
+                        yield [
+                            xlrd.xldate_as_datetime(cell.value, workbook.datemode)
+                            if cell.ctype == xlrd.XL_CELL_DATE else
+                            bool(cell.value) if cell.ctype == xlrd.XL_CELL_BOOLEAN else
+                            cell.value
+                            for cell in row
+                        ]
+                append_sheet(sheet.name, values())
+    else:
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        try:
+            for sheet in workbook:
+                # Some producers report incorrect worksheet dimensions. Stream
+                # the actual XML rows instead of truncating to their dimension.
+                sheet.reset_dimensions()
+                append_sheet(sheet.title, sheet.iter_rows(values_only=True))
+        finally:
+            workbook.close()
     result = "\n\n".join(sections).strip()
     return _sanitize_text(result)
 
